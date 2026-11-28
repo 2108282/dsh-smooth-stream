@@ -529,6 +529,173 @@ describe('usePlaybackDomText', () => {
   })
 
 
+  it('does not drain a completed card for an unrelated playback source', async () => {
+    const playback = engine()
+    const view = render(<Probe playback={playback}><span>ok</span></Probe>)
+    await settle()
+    await paint(2)
+    await paint(2)
+    await settle()
+    expect(view.container.textContent).toBe('ok')
+
+    const takeRecords = vi.spyOn(MutationObserver.prototype, 'takeRecords')
+    playback.upsert('unrelated', [{ id: 'unrelated-source', order: [9], text: 'x', sealed: true }], true)
+    await settle()
+    expect(takeRecords).not.toHaveBeenCalled()
+  })
+
+  it('filters shared ancestor style mutations once instead of once per card', async () => {
+    const playback = engine()
+    const view = render(<section data-testid="transcript">
+      {Array.from({ length: 20 }, (_, card) => <Probe key={card} playback={playback}
+        owner={`live:${card}`} order={[card]} revealInitial={false}><span>card-{card}</span></Probe>)}
+    </section>)
+    await settle()
+    const createElement = vi.spyOn(document, 'createElement')
+    const transcript = view.getByTestId('transcript')
+    transcript.style.transform = 'translate3d(0, 1px, 0)'
+    transcript.style.willChange = 'transform'
+    transcript.style.paddingBottom = '1px'
+    transcript.style.minHeight = '201px'
+    await settle()
+
+    expect(createElement.mock.calls.filter((call: unknown[]) => call[0] === 'span')).toHaveLength(1)
+    expect(view.container.textContent).toContain('card-0')
+  })
+
+  it('keeps pending ancestor reveal records when another card unmounts', async () => {
+    const playback = engine()
+    const first = render(<section><Probe playback={playback} owner="first" order={[0]} revealInitial={false}><span>done</span></Probe></section>)
+    const second = render(<section data-testid="ancestor"><Probe playback={playback} owner="second" order={[1]}><span>abcd</span></Probe></section>)
+    await settle()
+    const ancestor = second.getByTestId('ancestor')
+    act(() => { ancestor.hidden = true })
+    await settle()
+    expect(ancestor.textContent).toBe('abcd')
+
+    act(() => {
+      ancestor.hidden = false
+      first.unmount()
+    })
+    await settle()
+    act(() => { (ancestor.querySelector('span')!.firstChild as Text).data = 'abcdXY' })
+    await settle()
+    expect(ancestor.textContent).toBe('abcd')
+    await paint()
+    expect(ancestor.textContent).toBe('abcdX')
+    await paint()
+    expect(ancestor.textContent).toBe('abcdXY')
+  })
+
+  it('keeps pending ancestor hide records through sibling cleanup and observes remounts', async () => {
+    const playback = engine()
+    const first = render(<section><Probe playback={playback} owner="first" order={[0]} revealInitial={false}><span>done</span></Probe></section>)
+    const tree = () => <section data-testid="ancestor"><Probe playback={playback} owner="second" order={[1]}><span>abcd</span></Probe></section>
+    const second = render(tree())
+    await settle()
+    act(() => {
+      second.getByTestId('ancestor').hidden = true
+      first.unmount()
+    })
+    await settle()
+    expect(second.container.textContent).toBe('abcd')
+    expect(frames.size).toBe(0)
+    second.unmount()
+    await settle()
+
+    const remounted = render(tree())
+    await settle()
+    const ancestor = remounted.getByTestId('ancestor')
+    act(() => { ancestor.hidden = true })
+    await settle()
+    expect(ancestor.textContent).toBe('abcd')
+    expect(frames.size).toBe(0)
+    act(() => { ancestor.hidden = false })
+    await settle()
+    act(() => { (ancestor.querySelector('span')!.firstChild as Text).data = 'abcdX' })
+    await settle()
+    expect(ancestor.textContent).toBe('abcd')
+    await paint()
+    expect(ancestor.textContent).toBe('abcdX')
+  })
+
+  it('coalesces batched ancestor cleanup while preserving a surviving card visibility change', async () => {
+    const playback = engine()
+    const batch = render(<main>{Array.from({ length: 20 }, (_, index) => <section key={index}>
+      <Probe playback={playback} owner={`batch:${index}`} order={[index]} revealInitial={false}><span>done</span></Probe>
+    </section>)}</main>)
+    const survivor = render(<section data-testid="ancestor" hidden>
+      <Probe playback={playback} owner="survivor" order={[21]}><span>abcd</span></Probe>
+    </section>)
+    await settle()
+    const observe = vi.spyOn(MutationObserver.prototype, 'observe')
+    const ancestor = survivor.getByTestId('ancestor')
+    act(() => {
+      ancestor.hidden = false
+      batch.unmount()
+    })
+    await settle()
+    // Only section, renderer container, body and html remain observed.
+    expect(observe).toHaveBeenCalledTimes(4)
+    act(() => { (ancestor.querySelector('span')!.firstChild as Text).data = 'abcdXY' })
+    await settle()
+    expect(ancestor.textContent).toBe('abcd')
+    await paint()
+    expect(ancestor.textContent).toBe('abcdX')
+    await paint()
+    expect(ancestor.textContent).toBe('abcdXY')
+    act(() => { ancestor.hidden = true })
+    await settle()
+    expect(ancestor.textContent).toBe('abcdXY')
+    expect(frames.size).toBe(0)
+  })
+
+  it('coalesces full ancestor cleanup with a remount in the same synchronous batch', async () => {
+    const playback = engine()
+    const batch = render(<main>{Array.from({ length: 20 }, (_, index) => <section key={index}>
+      <Probe playback={playback} owner={`batch:${index}`} order={[index]} revealInitial={false}><span>done</span></Probe>
+    </section>)}</main>)
+    await settle()
+    const observe = vi.spyOn(MutationObserver.prototype, 'observe')
+    const disconnect = vi.spyOn(MutationObserver.prototype, 'disconnect')
+    batch.unmount()
+    const remounted = render(<section data-testid="ancestor" hidden>
+      <Probe playback={playback} owner="remounted" order={[21]}><span>abcd</span></Probe>
+    </section>)
+    act(() => { remounted.getByTestId('ancestor').hidden = false })
+    await settle()
+    // One new root plus four immediate ancestor observations and one rebuild.
+    expect(observe).toHaveBeenCalledTimes(9)
+    expect(disconnect).toHaveBeenCalledTimes(21)
+    const ancestor = remounted.getByTestId('ancestor')
+    act(() => { (ancestor.querySelector('span')!.firstChild as Text).data = 'abcdX' })
+    await settle()
+    expect(ancestor.textContent).toBe('abcd')
+    await paint()
+    expect(ancestor.textContent).toBe('abcdX')
+    act(() => { ancestor.hidden = true })
+    await settle()
+    expect(ancestor.textContent).toBe('abcdX')
+    expect(frames.size).toBe(0)
+  })
+
+  it('refreshes a card once when several ancestors change in the same batch', async () => {
+    const playback = engine()
+    const upsert = vi.spyOn(playback, 'upsert')
+    const view = render(<section data-testid="outer"><section data-testid="inner">
+      <Probe playback={playback} revealInitial={false}><span>native text</span></Probe>
+    </section></section>)
+    await settle()
+    upsert.mockClear()
+    act(() => {
+      view.getByTestId('outer').className = 'changed'
+      view.getByTestId('inner').className = 'changed'
+    })
+    await settle()
+    expect(upsert).toHaveBeenCalledTimes(1)
+    expect(view.container.textContent).toBe('native text')
+  })
+
   it('keeps full host text through React appends and ignores its own observer writes', async () => {
     const playback = engine()
     const upsert = vi.spyOn(playback, 'upsert')

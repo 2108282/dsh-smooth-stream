@@ -124,17 +124,108 @@ function styleMutationAffectsVisibility(mutation: MutationRecord): boolean {
   // Let the browser parse CSS so quoted values, semicolons and priorities are
   // compared correctly. Class and custom-property changes remain conservative:
   // an ancestor selector or inherited variable may hide only a descendant.
-  const previous = target.ownerDocument.createElement('span').style
-  const current = target.ownerDocument.createElement('span').style
-  previous.cssText = mutation.oldValue ?? ''
-  current.cssText = target.getAttribute('style') ?? ''
-  const properties = new Set([...Array.from(previous), ...Array.from(current)])
-  for (const property of properties) {
+  const document = target.ownerDocument
+  let style = styleParsers.get(document)
+  if (style === undefined) {
+    style = document.createElement('span').style
+    styleParsers.set(document, style)
+  }
+  style.cssText = mutation.oldValue ?? ''
+  const previous = Array.from(style, property => ({
+    property,
+    value: style!.getPropertyValue(property),
+    priority: style!.getPropertyPriority(property),
+  }))
+  style.cssText = target.getAttribute('style') ?? ''
+  for (const { property, value, priority } of previous) {
     if (FOLLOW_STYLE_PROPERTIES.has(property)) continue
-    if (previous.getPropertyValue(property) !== current.getPropertyValue(property)
-      || previous.getPropertyPriority(property) !== current.getPropertyPriority(property)) return true
+    if (value !== style.getPropertyValue(property) || priority !== style.getPropertyPriority(property)) return true
+  }
+  for (const property of Array.from(style)) {
+    if (FOLLOW_STYLE_PROPERTIES.has(property)) continue
+    if (!previous.some(item => item.property === property)) return true
   }
   return false
+}
+
+const styleParsers = new WeakMap<Document, CSSStyleDeclaration>()
+type AncestorListener = () => void
+const ancestorListeners = new Map<Element, Set<AncestorListener>>()
+let ancestorObserver: MutationObserver | undefined
+let ancestorResetQueued = false
+
+function dispatchAncestorMutations(mutations: readonly MutationRecord[]): void {
+  const byTarget = new Map<Element, MutationRecord[]>()
+  for (const mutation of mutations) {
+    if (!(mutation.target instanceof Element)) continue
+    const records = byTarget.get(mutation.target) ?? []
+    records.push(mutation)
+    byTarget.set(mutation.target, records)
+  }
+  const listeners = new Set<AncestorListener>()
+  for (const [target, records] of byTarget) {
+    const nonStyleChange = records.some(mutation => mutation.attributeName !== 'style')
+    const firstStyleChange = records.find(mutation => mutation.attributeName === 'style')
+    if (!nonStyleChange && (firstStyleChange === undefined || !styleMutationAffectsVisibility(firstStyleChange))) continue
+    for (const listener of ancestorListeners.get(target) ?? []) listeners.add(listener)
+  }
+  for (const listener of listeners) listener()
+}
+
+function resetAncestorObserver(): void {
+  // Disconnect drops queued records for every card, including still-mounted
+  // siblings. Reobserve first so refresh callbacks cannot create an unseen gap.
+  const pendingMutations = ancestorObserver?.takeRecords() ?? []
+  ancestorObserver?.disconnect()
+  ancestorObserver = undefined
+  if (ancestorListeners.size === 0 || typeof MutationObserver === 'undefined') return
+  ancestorObserver = new MutationObserver(dispatchAncestorMutations)
+  for (const target of ancestorListeners.keys()) {
+    ancestorObserver.observe(target, { attributes: true, attributeOldValue: true, attributeFilter: OBSERVED_ATTRIBUTES })
+  }
+  if (pendingMutations.length > 0) dispatchAncestorMutations(pendingMutations)
+}
+
+function scheduleAncestorObserverReset(): void {
+  if (ancestorResetQueued) return
+  ancestorResetQueued = true
+  // Keep the old observer live while synchronous sibling cleanups settle, then
+  // rebind the surviving targets once instead of rebuilding after every card.
+  queueMicrotask(() => {
+    ancestorResetQueued = false
+    resetAncestorObserver()
+  })
+}
+
+function subscribeAncestors(root: HTMLElement, listener: AncestorListener): () => void {
+  if (typeof MutationObserver === 'undefined') return () => {}
+  const ancestors: Element[] = []
+  const newTargets: Element[] = []
+  for (let ancestor = root.parentElement; ancestor !== null; ancestor = ancestor.parentElement) {
+    ancestors.push(ancestor)
+    let listeners = ancestorListeners.get(ancestor)
+    if (listeners === undefined) {
+      ancestorListeners.set(ancestor, listeners = new Set())
+      newTargets.push(ancestor)
+    }
+    listeners.add(listener)
+  }
+  if (ancestorObserver === undefined) resetAncestorObserver()
+  else for (const target of newTargets) {
+    ancestorObserver.observe(target, { attributes: true, attributeOldValue: true, attributeFilter: OBSERVED_ATTRIBUTES })
+  }
+  return () => {
+    let removedTarget = false
+    for (const ancestor of ancestors) {
+      const listeners = ancestorListeners.get(ancestor)
+      listeners?.delete(listener)
+      if (listeners?.size === 0) {
+        ancestorListeners.delete(ancestor)
+        removedTarget = true
+      }
+    }
+    if (removedTarget) scheduleAncestorObserverReset()
+  }
 }
 
 /** DisclosureRow mounts its detail body on expansion rather than hiding it. */
@@ -186,6 +277,20 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
   let pending: boolean | undefined
   let lastOrder = [...options().order]
   let observer: MutationObserver | undefined
+  let unsubscribeSources: (() => void) | undefined
+  let sourceIds = new Set<string>()
+
+  const updateSourceSubscription = (next: readonly PlaybackSegment[]): void => {
+    const nextIds = new Set(next.map(segment => segment.id))
+    if (nextIds.size === sourceIds.size && [...nextIds].every(id => sourceIds.has(id))) return
+    unsubscribeSources?.()
+    sourceIds = nextIds
+    unsubscribeSources = playback.subscribeSourceChanges(sourceIds, changedIds => {
+      if (stopped) return
+      processMutations(drain())
+      if (changedIds.length > 0) present(changedIds)
+    })
+  }
 
   const write = (node: Text, binding: TextBinding, value: string): boolean => {
     const changed = node.data !== value
@@ -208,6 +313,7 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
     && left.baselineChars === right.baselineChars
 
   const commitSegments = (next: PlaybackSegment[], current: PlaybackDomTextOptions, full: boolean): void => {
+    updateSourceSubscription(next)
     const previous = segments
     segments = next
     if (full) {
@@ -854,24 +960,11 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
     subtree: true, childList: true, characterData: true, characterDataOldValue: true,
     attributes: true, attributeOldValue: true, attributeFilter: OBSERVED_ATTRIBUTES,
   })
-  const ancestorObserver = typeof MutationObserver === 'undefined' ? undefined : new MutationObserver(mutations => {
-    // Follow geometry is written on shared ancestors every frame. Ignore those
-    // records before any style reads or text scans. Keep class/custom-property
-    // changes conservative: they may hide descendants through CSS selectors.
-    if (!mutations.some(mutation => mutation.attributeName !== 'style'
-      || styleMutationAffectsVisibility(mutation))) return
-    // A full visibility refresh covers pending host changes too. Local scans
-    // leave newly queued records for the next delivery rather than dropping them.
+  const unsubscribeAncestors = subscribeAncestors(root, () => {
+    if (stopped) return
+    // Full visibility refresh covers pending host changes from this commit.
     drain()
     scan()
-  })
-  for (let ancestor = root.parentElement; ancestor !== null; ancestor = ancestor.parentElement) {
-    ancestorObserver?.observe(ancestor, { attributes: true, attributeOldValue: true, attributeFilter: OBSERVED_ATTRIBUTES })
-  }
-  const unsubscribe = playback.subscribeChanges(changedIds => {
-    if (stopped) return
-    processMutations(drain())
-    if (changedIds.length > 0) present(changedIds)
   })
 
   return {
@@ -880,9 +973,9 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
       if (stopped) return
       processMutations(drain())
       stopped = true
-      unsubscribe()
+      unsubscribeSources?.()
+      unsubscribeAncestors()
       observer?.disconnect()
-      ancestorObserver?.disconnect()
       for (const [node, binding] of bindings) {
         if (node.data === binding.written) node.data = binding.source.full
       }

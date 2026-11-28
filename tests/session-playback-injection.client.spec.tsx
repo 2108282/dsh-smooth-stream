@@ -465,6 +465,12 @@ describe('session playback injected into the official flow and keyed renderers',
     expect(upsert.mock.calls.every(([owner]: Parameters<SessionPlayback['upsert']>) => owner === JSON.stringify(['assistant:100', '']))).toBe(true)
     expect(text(view.container, 'assistant:100')!.length).toBeGreaterThan(prefix.length)
     expect(text(view.container, 'assistant:0')).toBe('history 0')
+
+    // Settled rows must not even recheck snapshots on unrelated playback frames.
+    const read = vi.spyOn(upsert.mock.contexts[0] as SessionPlayback, 'read')
+    await paint(3)
+    expect(read.mock.calls.length).toBeGreaterThan(0)
+    expect(read.mock.calls.every(([id]: Parameters<SessionPlayback['read']>) => JSON.parse(id)[0] === 'assistant:100')).toBe(true)
   })
 
   it('keeps the playback context stable through baseline-only history notifications', async () => {
@@ -930,6 +936,48 @@ describe('session playback injected into the official flow and keyed renderers',
     expect(row(view.container, 'tool:1')).toBeNull()
     await publish(backlog, true)
     await until(() => row(view.container, 'tool:1') !== null)
+  })
+
+  it.each(['visibility', 'native'] as const)('keeps a completed tool idle while post-tool text resumes after %s events', async (channel: 'visibility' | 'native') => {
+    const f = fixture({ settings: { debugTuningEnabled: true,
+      debugTuning: { ...DEFAULT_STREAM_SETTINGS.debugTuning, revealScale: 1, maxRevealCps: 600, cadenceClamp: 4 } } })
+    const view = render(f.tree())
+    const card = tool('tool:1')
+    const answer = 'post-tool text before returning to the foreground '.repeat(20)
+    const publish = async (value: string) => act(async () => {
+      f.set([card, assistant('assistant:2', value, { status: 'running' })])
+      view.rerender(f.tree())
+    })
+    await publish(answer)
+    await until(() => (text(view.container, 'assistant:2')?.length ?? 0) > 0)
+    const prefix = text(view.container, 'assistant:2')!
+    const nativeCard = row(view.container, 'tool:1')!
+    expect(nativeCard.querySelector('header')?.textContent).toBe('complete tool:1')
+    expect(nativeCard.querySelector('button')?.textContent).toBe('official action')
+    const visibility = vi.spyOn(document, 'visibilityState', 'get')
+    const signal = async (hidden: boolean) => act(async () => {
+      if (channel === 'visibility') {
+        visibility.mockReturnValue(hidden ? 'hidden' : 'visible')
+        document.dispatchEvent(new Event('visibilitychange'))
+      } else window.dispatchEvent(new Event(hidden ? 'dsha:background' : 'dsha:foreground'))
+    })
+    await signal(true)
+    const backlog = `${answer}${' text received during the frame gap '.repeat(40)}`
+    await publish(backlog)
+    expect(text(view.container, 'assistant:2')).toBe(prefix)
+    await signal(false)
+    const takeRecords = vi.spyOn(MutationObserver.prototype, 'takeRecords')
+    timestamp += 60_000
+    await paint()
+    const resumed = text(view.container, 'assistant:2')!
+    expect(resumed.startsWith(prefix)).toBe(true)
+    expect(resumed.length - prefix.length).toBeGreaterThan(0)
+    expect(resumed.length - prefix.length).toBeLessThanOrEqual(4)
+    expect(takeRecords).not.toHaveBeenCalled()
+    expect(row(view.container, 'tool:1')).toBe(nativeCard)
+    await until(() => text(view.container, 'assistant:2') === backlog)
+    expect(nativeCard.querySelector('header')?.textContent).toBe('complete tool:1')
+    expect(takeRecords).not.toHaveBeenCalled()
   })
 
   it('interleaves two text blocks from the same assistant with the tool protocol event between them', async () => {

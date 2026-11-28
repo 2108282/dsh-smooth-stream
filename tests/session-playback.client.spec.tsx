@@ -347,6 +347,135 @@ describe('SessionPlayback', () => {
     expect(playback.read('tail')).toMatchObject({ text: 'tail', pending: false })
   })
 
+  it('routes source changes only to subscribers of dirty IDs and preserves equal-prefix notifications', async () => {
+    const playback = createPlayback()
+    playback.upsert('owner', [segment('tool-card', [1], 'tool result', false), segment('assistant-body', [2], 'body', false)], true)
+    await settle()
+    paint(1)
+    await settle()
+    const tool = vi.fn()
+    const body = vi.fn()
+    const stopTool = playback.subscribeSourceChanges(['tool-card'], tool)
+    const stopBody = playback.subscribeSourceChanges(['assistant-body'], body)
+
+    playback.updateSegments('owner', [segment('assistant-body', [2], 'body expanded', false)], true)
+    await settle()
+    expect(tool).not.toHaveBeenCalled()
+    expect(body).toHaveBeenCalledOnce()
+    expect(body.mock.calls[0]![0]).toEqual(['assistant-body'])
+
+    // A host rewrite can dirty a source while the visible prefix is unchanged.
+    body.mockClear()
+    playback.updateSegments('owner', [segment('assistant-body', [2], 'body expanded again', false)], true)
+    await settle()
+    expect(body).toHaveBeenCalledOnce()
+    expect(body.mock.calls[0]![0]).toEqual(['assistant-body'])
+
+    playback.updateSegments('owner', [segment('tool-card', [1], 'tool result updated', false)], true)
+    await settle()
+    expect(tool).toHaveBeenCalledOnce()
+    expect(body).toHaveBeenCalledOnce()
+
+    stopTool()
+    stopBody()
+    playback.updateSegments('owner', [segment('tool-card', [1], 'tool result final', false)], true)
+    await settle()
+    expect(tool).toHaveBeenCalledOnce()
+    expect(body).toHaveBeenCalledOnce()
+  })
+
+  it('skips a source subscription removed by an earlier callback in the same publish', async () => {
+    const playback = createPlayback()
+    let stopLater = () => {}
+    const first = vi.fn(() => { stopLater() })
+    const later = vi.fn()
+    playback.subscribeSourceChanges(['body'], first)
+    stopLater = playback.subscribeSourceChanges(['body'], later)
+
+    playback.upsert('owner', [segment('body', [1], 'body')], false)
+    await settle()
+    expect(first).toHaveBeenCalledExactlyOnceWith(['body'])
+    expect(later).not.toHaveBeenCalled()
+    stopLater()
+  })
+
+  it('stops source notifications when an earlier callback disposes the playback', async () => {
+    const playback = createPlayback()
+    const first = vi.fn(() => { playback.dispose() })
+    const later = vi.fn()
+    const allChanges = vi.fn()
+    playback.subscribeSourceChanges(['body'], first)
+    playback.subscribeSourceChanges(['body'], later)
+    playback.subscribeChanges(allChanges)
+
+    playback.upsert('owner', [segment('body', [1], 'body')], false)
+    await settle()
+    expect(first).toHaveBeenCalledExactlyOnceWith(['body'])
+    expect(later).not.toHaveBeenCalled()
+    expect(allChanges).not.toHaveBeenCalled()
+    expect(frames.size).toBe(0)
+  })
+
+  it('batches matching dirty IDs once for a source subscription with duplicate IDs', async () => {
+    const playback = createPlayback()
+    const matching = vi.fn()
+    const unrelated = vi.fn()
+    playback.subscribeSourceChanges(['second', 'first', 'first', 'unused'], matching)
+    playback.subscribeSourceChanges(['unrelated'], unrelated)
+
+    playback.upsert('owner', [
+      segment('first', [1], 'first'),
+      segment('second', [2], 'second'),
+      segment('outside', [3], 'outside'),
+    ], false)
+    await settle()
+    expect(matching).toHaveBeenCalledExactlyOnceWith(['first', 'second'])
+    expect(unrelated).not.toHaveBeenCalled()
+  })
+
+  it('notifies source subscribers when a completed source is removed and remounted', async () => {
+    const playback = createPlayback()
+    const source = segment('history', [1], 'done')
+    playback.upsert('owner', [source], false)
+    await settle()
+    const changes = vi.fn()
+    playback.subscribeSourceChanges(['history'], changes)
+
+    playback.remove('owner')
+    await settle()
+    expect(changes).toHaveBeenCalledExactlyOnceWith(['history'])
+    expect(playback.read('history')).toMatchObject({ text: '', entered: false, pending: false })
+
+    changes.mockClear()
+    playback.upsert('remount', [source], true)
+    await settle()
+    expect(changes).toHaveBeenCalledExactlyOnceWith(['history'])
+    expect(playback.read('history')).toMatchObject({ text: 'done', entered: true, pending: false })
+    expect(frames.size).toBe(0)
+  })
+
+  it('notifies source subscribers for equal nonempty prefixes without publishing a new snapshot', async () => {
+    const playback = createPlayback()
+    playback.upsert('owner', [segment('body', [1], 'ab', false)], true)
+    await settle()
+    paint(1)
+    await settle()
+    const snapshot = playback.read('body')
+    expect(snapshot.text).toBe('a')
+    const revision = playback.getRevision()
+    const sourceChanges = vi.fn()
+    const displayChanges = vi.fn()
+    playback.subscribeSourceChanges(['body'], sourceChanges)
+    playback.subscribe(displayChanges)
+
+    playback.updateSegments('owner', [segment('body', [1], 'abc', false)], true)
+    await settle()
+    expect(sourceChanges).toHaveBeenCalledExactlyOnceWith(['body'])
+    expect(displayChanges).not.toHaveBeenCalled()
+    expect(playback.getRevision()).toBe(revision)
+    expect(playback.read('body')).toBe(snapshot)
+  })
+
   it('publishes retained completed state when patch reactivates a removed source', async () => {
     const playback = createPlayback()
     const source = segment('history', [1], 'done')

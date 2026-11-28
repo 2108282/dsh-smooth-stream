@@ -407,7 +407,9 @@ export function SessionPlaybackNode({ Inner, owner }: { Inner: ComponentType<any
     if (next.length !== previous.current.length || next.some((value, index) => value !== previous.current[index])) previous.current = next
     return previous.current
   }, [scope, ids])
-  useSyncExternalStore(scope.playback.subscribe, read, read)
+  const subscribe = useCallback((listener: () => void) =>
+    scope.playback.subscribeSourceChanges(ids, listener), [scope, ids])
+  useSyncExternalStore(subscribe, read, read)
   useSyncExternalStore(scope.subscribe, scope.snapshot, scope.snapshot)
   if (!active) return createElement(Inner, owner)
   if (node?.kind !== 'assistant-step') {

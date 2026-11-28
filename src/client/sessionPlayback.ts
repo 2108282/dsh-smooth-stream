@@ -29,6 +29,11 @@ export interface PlaybackConfiguration {
 /** Receives only source IDs whose displayed state was dirtied by a publish. */
 export type PlaybackChangeListener = (ids: readonly string[]) => void
 
+interface SourceSubscription {
+  readonly listener: PlaybackChangeListener
+  active: boolean
+}
+
 export interface SessionPlaybackOptions extends PlaybackConfiguration {
   requestFrame?: (callback: (time: number) => void) => number
   cancelFrame?: (handle: number) => void
@@ -121,6 +126,7 @@ export class SessionPlayback {
   private ledgerNeedsTrim = false
   private readonly listeners = new Set<() => void>()
   private readonly changeListeners = new Set<PlaybackChangeListener>()
+  private readonly sourceListeners = new Map<string, Set<SourceSubscription>>()
   private enabled = true
   private disposed = false
   private frame: number | undefined
@@ -151,6 +157,27 @@ export class SessionPlayback {
     if (this.disposed) return () => {}
     this.changeListeners.add(listener)
     return () => { this.changeListeners.delete(listener) }
+  }
+
+  /** Route dirty IDs directly to their owners, including equal-prefix host edits. */
+  readonly subscribeSourceChanges = (ids: Iterable<string>, listener: PlaybackChangeListener): (() => void) => {
+    if (this.disposed) return () => {}
+    const keys = new Set(ids)
+    const subscription: SourceSubscription = { listener, active: true }
+    for (const id of keys) {
+      let listeners = this.sourceListeners.get(id)
+      if (listeners === undefined) this.sourceListeners.set(id, listeners = new Set())
+      listeners.add(subscription)
+    }
+    return () => {
+      if (!subscription.active) return
+      subscription.active = false
+      for (const id of keys) {
+        const listeners = this.sourceListeners.get(id)
+        listeners?.delete(subscription)
+        if (listeners?.size === 0) this.sourceListeners.delete(id)
+      }
+    }
   }
 
   readonly getRevision = (): number => this.revision
@@ -425,6 +452,7 @@ export class SessionPlayback {
     this.displays.clear()
     this.listeners.clear()
     this.changeListeners.clear()
+    this.sourceListeners.clear()
   }
 
   private applyConfiguration(configuration: PlaybackConfiguration): boolean {
@@ -831,6 +859,19 @@ export class SessionPlayback {
       // A source can be dirty because its native host text changed while the
       // displayed prefix stayed equal. DOM bridges still need that source ID
       // so they can restore the prefix without touching unrelated nodes.
+      const routed = new Map<SourceSubscription, string[]>()
+      for (const id of dirty) {
+        for (const subscription of this.sourceListeners.get(id) ?? []) {
+          if (!subscription.active) continue
+          const ids = routed.get(subscription) ?? []
+          ids.push(id)
+          routed.set(subscription, ids)
+        }
+      }
+      for (const [subscription, ids] of routed) {
+        if (this.disposed) return
+        if (subscription.active) subscription.listener(ids)
+      }
       for (const listener of [...this.changeListeners]) listener(dirty)
     })
   }

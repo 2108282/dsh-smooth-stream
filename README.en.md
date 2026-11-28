@@ -1,6 +1,6 @@
 # dsh-smooth-stream
 
-> **Main rebuild candidate 0.11.0-rebuild.8**: Filters card rescans caused by follow geometry, skips repeated ledger eviction scans during long-history streaming, and avoids whole-Flow baseline updates for ordinary live text deltas. Also fixes reversed dragging at the floor and repeated keyboard-resize layout work. See the [rebuild.8 notes](docs/changes-0.11.0-rebuild.8.md). Live-page motion and device input latency still need verification.
+> **Main rebuild candidate 0.11.0-rebuild.9**: Routes playback changes to the affected cards and text sources, and shares ancestor style observation to reduce persistent main-thread work after tool cards appear. Preserves disclosure, visibility, and subsequent-output updates, with lifecycle notification fixes. See the [rebuild.9 notes](docs/changes-0.11.0-rebuild.9.md). Real WebView frame rates and input latency after foreground restoration remain unverified.
 
 > **Transform jumpy AI outputs into a calm, teleprompter-smooth reading experience.**  
 > Physics-based stream rendering and zero-reflow viewport tracking for the DeepSeek Harness (`dsh`) Web UI.
@@ -106,7 +106,7 @@ Verified by local browser-level audit suites:
 
 ### Installation
 
-**`0.11.0-rebuild.7` has not been published to npm.** Source, `lib` build artifacts, and the full test suite are ready. This round does not produce a `.tgz` archive; installing by npm package name or using an older `dist` download URL will not install this candidate.
+**`0.11.0-rebuild.9` has not been published to npm.** Source and prebuilt `lib` files are included in the Git commit, with a matching `.tgz` archive produced separately. Installing by npm package name or using an older `dist` download URL will not install this candidate.
 
 Use the absolute path of the built local plugin directory in DSH's **Plugins → Add plugin** flow. Alternatively, use the existing CLI from your DeepSeek Harness checkout:
 
