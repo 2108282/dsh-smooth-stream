@@ -252,7 +252,7 @@ export class SessionPlayback {
     for (const id of next.keys()) this.addSourceOwner(id, owner)
     this.owners.set(owner, next)
     if (structureChanged) {
-      this.rebuildActive()
+      this.reconcileActive(new Set([...(previous?.keys() ?? []), ...next.keys()]))
     } else {
       for (const segment of next.values()) {
         if (this.activeOwners.get(segment.id) !== owner) continue
@@ -261,9 +261,8 @@ export class SessionPlayback {
         if (index !== undefined) this.ordered[index] = segment
       }
     }
-    this.rehideSuccessors(reopened)
-    if (!this.enabled) this.adoptAll()
-    else this.queuePump()
+    if (!this.enabled) this.adoptAll(next.keys())
+    else { this.rehideSuccessors(reopened); this.queuePump() }
     this.trimLedger()
   }
 
@@ -304,9 +303,8 @@ export class SessionPlayback {
       if (wasComplete && !this.isComplete(updated)) reopened.add(segment.id)
     }
     if (orderChanged) this.rebuildOrder()
-    this.rehideSuccessors(reopened)
-    if (!this.enabled) this.adoptAll()
-    else this.queuePump()
+    if (!this.enabled) this.adoptAll(segments.map(segment => segment.id))
+    else { this.rehideSuccessors(reopened); this.queuePump() }
     this.trimLedger()
   }
 
@@ -394,9 +392,8 @@ export class SessionPlayback {
       for (const id of removed) this.removeOrdered(id)
       for (const segment of inserted) this.insertOrdered(segment)
     }
-    this.rehideSuccessors(reopened)
-    if (!this.enabled) this.adoptAll()
-    else this.queuePump()
+    if (!this.enabled) this.adoptAll(touched)
+    else { this.rehideSuccessors(reopened); this.queuePump() }
     this.trimLedger()
   }
 
@@ -416,7 +413,7 @@ export class SessionPlayback {
     for (const id of owned.keys()) this.removeSourceOwner(id, owner)
     this.owners.delete(owner)
     this.ownerOrdinals.delete(owner)
-    this.rebuildActive()
+    this.reconcileActive(owned.keys())
     this.queuePump()
     this.trimLedger()
   }
@@ -449,15 +446,16 @@ export class SessionPlayback {
     }
   }
 
-  /** Disabled rendering exposes every native row, including successors of an open source. */
-  private adoptAll(): void {
+  /** Disable once across all sources; later edits adopt only their touched IDs. */
+  private adoptAll(ids: Iterable<string> = this.active.keys()): void {
     this.cancelPendingFrame()
     this.resetClock()
-    for (const segment of this.ordered) {
-      const state = this.states.get(segment.id)!
-      this.clearPresentation(segment.id, state)
-      this.enterState(segment.id, state)
-      this.consumeTo(segment.id, state, state.points.length)
+    for (const id of ids) {
+      if (!this.active.has(id)) continue
+      const state = this.states.get(id)!
+      this.clearPresentation(id, state)
+      this.enterState(id, state)
+      this.consumeTo(id, state, state.points.length)
       state.fraction = 0
     }
     this.queuePublish()
@@ -707,20 +705,49 @@ export class SessionPlayback {
     this.headIndex = Math.min(this.headIndex, position)
   }
 
-  private rebuildActive(): void {
-    this.ledgerNeedsTrim = true
-    const previousIds = new Set(this.active.keys())
-    this.active.clear()
-    this.activeOwners.clear()
-    for (const [owner, segments] of this.owners) {
-      for (const [id, segment] of segments) {
-        this.active.set(id, segment)
-        this.activeOwners.set(id, owner)
+  /** Reconcile membership only; upsert has already updated shared source state. */
+  private reconcileActive(ids: Iterable<string>): void {
+    const removed: string[] = []
+    const inserted: PlaybackSegment[] = []
+    for (const id of ids) {
+      let nextOwner: string | undefined
+      let nextSegment: PlaybackSegment | undefined
+      for (const candidate of this.sourceOwners.get(id) ?? []) {
+        if (nextOwner !== undefined && this.ownerOrdinals.get(candidate)! < this.ownerOrdinals.get(nextOwner)!) continue
+        const segment = this.owners.get(candidate)?.get(id)
+        if (segment !== undefined) { nextOwner = candidate; nextSegment = segment }
+      }
+      const previous = this.active.get(id)
+      if (nextOwner === undefined || nextSegment === undefined) {
+        if (previous === undefined) continue
+        this.active.delete(id)
+        this.activeOwners.delete(id)
+        this.dirtyDisplays.add(id)
+        this.ledgerNeedsTrim = true
+        removed.push(id)
+        continue
+      }
+      this.active.set(id, nextSegment)
+      this.activeOwners.set(id, nextOwner)
+      if (previous === undefined) {
+        this.dirtyDisplays.add(id)
+        this.ledgerNeedsTrim = true
+        inserted.push(nextSegment)
+      } else if (!sameOrder(previous.order, nextSegment.order)) {
+        removed.push(id)
+        inserted.push(nextSegment)
+      } else {
+        const index = this.orderedIndices.get(id)
+        if (index !== undefined) this.ordered[index] = nextSegment
       }
     }
-    for (const id of previousIds) if (!this.active.has(id)) this.dirtyDisplays.add(id)
-    for (const id of this.active.keys()) if (!previousIds.has(id)) this.dirtyDisplays.add(id)
-    this.rebuildOrder()
+    // Remove from the tail first, so departing multi-block owners never rewrite
+    // indices for their own other departing blocks. Sorted additions then use
+    // the constant-work tail path for the normal chronological Flow mount.
+    removed.sort((left, right) => this.orderedIndices.get(right)! - this.orderedIndices.get(left)!)
+    for (const id of removed) this.removeOrdered(id)
+    inserted.sort((left, right) => compareOrder(left.order, right.order) || left.id.localeCompare(right.id))
+    for (const segment of inserted) this.insertOrdered(segment)
   }
 
   private rebuildOrder(): void {

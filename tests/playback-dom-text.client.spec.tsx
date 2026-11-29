@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
-import { DisclosureRow } from '@deepseek-ai/dsh-client-ui-primitives/src/DisclosureRow.tsx'
+import { DisclosureRow } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { StrictMode, useRef, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SessionPlayback, type PlaybackSegment } from '../src/client/sessionPlayback.ts'
@@ -140,6 +140,118 @@ describe('usePlaybackDomText', () => {
     await paint(count)
     await paint(count)
     expect(root.textContent).toBe('x'.repeat(count))
+  })
+
+  it.each([40, 80, 160])('keeps %i container appends incremental before a native footer beside 1000 history sources', async (count: number) => {
+    const playback = engine()
+    playback.upsert('history', Array.from({ length: 1000 }, (_, index) => ({
+      id: `history:${index}`, order: [0, index], text: 'history', sealed: true,
+    })), false)
+    const click = vi.fn()
+    const view = render(<Probe playback={playback} revealInitial={false}>
+      <section data-testid="body" /><button onClick={click}>Copy</button>
+    </Probe>)
+    await settle()
+    const body = view.getByTestId('body')
+    const state = playback as unknown as { ordered: PlaybackSegment[]; orderedIndices: Map<string, number>; rebuildOrder(): void }
+    const footer = state.ordered.find(segment => segment.text === 'Copy')!
+    const footerOrder = [...footer.order]
+    const rebuild = vi.spyOn(state, 'rebuildOrder')
+    const indexWrite = vi.spyOn(state.orderedIndices, 'set')
+    const subscribe = vi.spyOn(playback, 'subscribeSourceChanges')
+    const compare = vi.spyOn(Node.prototype, 'compareDocumentPosition')
+    const children = body.childNodes
+    const originalIterator = NodeList.prototype[Symbol.iterator]
+    let siblingVisits = 0
+    vi.spyOn(NodeList.prototype, Symbol.iterator).mockImplementation(function (this: NodeList) {
+      const iterator = originalIterator.call(this)
+      if (this === children) {
+        const next = iterator.next.bind(iterator)
+        iterator.next = (...args) => {
+          const result = next(...args)
+          if (!result.done) siblingVisits++
+          return result
+        }
+      }
+      return iterator
+    })
+    for (let index = 0; index < count; index++) {
+      const leaf = document.createElement('span')
+      leaf.textContent = 'x'
+      act(() => body.appendChild(leaf))
+      await settle()
+    }
+    expect(rebuild).not.toHaveBeenCalled()
+    // One new source and the fixed footer move in the array; history does not.
+    expect(indexWrite).toHaveBeenCalledTimes(count * 2)
+    expect(subscribe).not.toHaveBeenCalled()
+    expect(siblingVisits).toBeLessThanOrEqual(count * 2)
+    expect(compare.mock.calls.length).toBeLessThanOrEqual(count * 12)
+    const card = state.ordered.filter(segment => segment.id.startsWith('card:visible:text:'))
+    expect(card.map(segment => segment.text)).toEqual([...Array<string>(count).fill('x'), 'Copy'])
+    expect(Math.max(...card.map(segment => segment.order.length))).toBeLessThanOrEqual(4)
+    expect(state.ordered.find(segment => segment.id === footer.id)?.order).toEqual(footerOrder)
+    expect(body.textContent).toBe('')
+    expect(view.getByRole('button').textContent).toBe('Copy')
+    await paint(count)
+    await paint(count)
+    expect(body.textContent).toBe('x'.repeat(count))
+    fireEvent.click(view.getByRole('button'))
+    expect(click).toHaveBeenCalledTimes(1)
+  })
+
+  it('orders nested container appends before an existing suffix and retains progress through complex edits and remount', async () => {
+    const playback = engine()
+    const tree = (key: number, contents: readonly string[] = [], suffix = false) => <Probe key={key} playback={playback}>
+      <section data-testid="outer"><section data-testid="inner"><span>seed</span>{contents.map(value => <span key={value}>{value}</span>)}</section>
+        {suffix ? <em>after</em> : null}</section><button>Copy</button>
+    </Probe>
+    const view = render(tree(0))
+    await settle()
+    const outer = view.getByTestId('outer')
+    const inner = view.getByTestId('inner')
+    const after = document.createElement('em')
+    after.textContent = 'after'
+    act(() => outer.appendChild(after))
+    await settle()
+    const contents = ['abc', 'def', 'ghi']
+    act(() => {
+      const fragment = document.createDocumentFragment()
+      for (const value of contents) {
+        const leaf = document.createElement('span')
+        leaf.textContent = value
+        fragment.appendChild(leaf)
+      }
+      inner.appendChild(fragment)
+    })
+    await settle()
+    const ordered = () => (playback as unknown as { ordered: PlaybackSegment[] }).ordered
+      .filter(segment => segment.id.startsWith('card:visible:text:'))
+    expect(ordered().map(segment => segment.text)).toEqual(['seed', ...contents, 'after', 'Copy'])
+    await paint(4)
+    // Moving a subtree still uses the full structural fallback, then an append
+    // to the earlier container must work with its newly canonicalized orders.
+    act(() => { outer.prepend(after) })
+    await settle()
+    expect(ordered().map(segment => segment.text)).toEqual(['after', 'seed', ...contents, 'Copy'])
+    act(() => { outer.appendChild(after) })
+    await settle()
+    const leaf = document.createElement('span')
+    leaf.textContent = 'jkl'
+    contents.push('jkl')
+    act(() => { inner.appendChild(leaf) })
+    await settle()
+    expect(ordered().map(segment => segment.text)).toEqual(['seed', ...contents, 'after', 'Copy'])
+    const beforeIds = ordered().map(segment => segment.id)
+    const beforeRemount = ordered().map(segment => playback.readCurrent(segment.id))
+    view.rerender(tree(1, contents, true))
+    await settle()
+    expect(ordered().map(segment => segment.id)).toEqual(beforeIds)
+    expect(ordered().map(segment => playback.readCurrent(segment.id))).toEqual(beforeRemount)
+    await paint(40)
+    await paint(40)
+    expect(view.getByTestId('outer').textContent).toBe('seedabcdefghijklafter')
+    expect(view.getByRole('button').textContent).toBe('Copy')
   })
 
   it('indexes one large tail batch once and preserves newly appended subtree order', async () => {

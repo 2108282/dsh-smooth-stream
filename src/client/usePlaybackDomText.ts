@@ -152,6 +152,21 @@ function sameOrder(left: readonly number[], right: readonly number[]): boolean {
   return left.length === right.length && left.every((value, index) => value === right[index])
 }
 
+/** Leave existing sources in place while appending inside a card, before a footer. */
+function orderBetween(previous: readonly number[] | undefined, next: readonly number[] | undefined): number[] {
+  if (previous === undefined) return [next === undefined ? 0 : next[0]! - 1]
+  const candidate = [...previous]
+  candidate[candidate.length - 1] = candidate.at(-1)! + 1
+  if (next === undefined) return candidate
+  let index = 0
+  while (index < candidate.length && index < next.length && candidate[index] === next[index]) index++
+  if (index < next.length && (index === candidate.length || candidate[index]! < next[index]!)) return candidate
+  // Integer tuples avoid fractional-key exhaustion during a long stream. Reuse
+  // the last tuple level on later appends rather than growing it for every leaf.
+  const extension = previous.every((value, offset) => value === next[offset]) ? next[previous.length]! - 1 : 0
+  return [...previous, extension]
+}
+
 function hiddenOutside(root: HTMLElement): boolean {
   for (let element = root.parentElement; element !== null; element = element.parentElement) {
     if (hidden(element) || element.matches(EXCLUDED)) return true
@@ -400,9 +415,10 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
     if (upserts.length > 0 || removals.length > 0) playback.patch(owner, upserts, removals, current.animate)
   }
 
-  const segmentFor = (node: Text, index: number, current: PlaybackDomTextOptions, changed: boolean): PlaybackSegment => {
+  const segmentFor = (node: Text, index: number, current: PlaybackDomTextOptions, changed: boolean,
+    insertedOrder?: readonly number[]): PlaybackSegment => {
     const binding = bindings.get(node)!
-    const order = [...current.order, index]
+    const order = insertedOrder ?? [...current.order, index]
     const previous = segments[segmentIndices.get(binding.source.id) ?? -1]
     // Structure edits may renumber cached sources, but only affected text needs
     // Unicode baseline work; an appended leaf must not reprocess every string.
@@ -616,13 +632,13 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
   const updateAddedSubtrees = (
     appends: readonly { target: Element; node: Node }[],
     removals: readonly { target: Element; node: Node }[],
-    tailOnly = false,
+    appendIndex?: number,
   ): boolean => {
     if (appends.length === 0 && removals.length === 0) return true
     if (hiddenOutside(root)) return false
     const current = options()
-    const claimed = tailOnly ? new Set<string>() : new Set([...bindings.values()].map(binding => binding.source.id))
-    const isClaimed = (id: string): boolean => claimed.has(id) || (tailOnly && bindingsBySource.has(id))
+    const claimed = appendIndex === undefined ? new Set([...bindings.values()].map(binding => binding.source.id)) : new Set<string>()
+    const isClaimed = (id: string): boolean => claimed.has(id) || (appendIndex !== undefined && bindingsBySource.has(id))
     const addedNodes: Text[] = []
     const removedText = new Set<Text>()
     const removedIds = new Set<string>()
@@ -717,18 +733,22 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
     }
     if (addedNodes.length === 0 && removedText.size === 0) return true
 
-    if (tailOnly) {
+    if (appendIndex !== undefined) {
       const appended: PlaybackSegment[] = []
       for (const node of addedNodes) {
         const binding = bindings.get(node)!
-        const index = ordered.length
-        const segment = segmentFor(node, index, current, true)
-        ordered.push(node)
-        segments.push(segment)
+        const index = appendIndex + appended.length
+        const suffix = orderBetween(segments[index - 1]?.order.slice(current.order.length),
+          segments[index]?.order.slice(current.order.length))
+        const segment = segmentFor(node, index, current, true, [...current.order, ...suffix])
+        ordered.splice(index, 0, node)
+        segments.splice(index, 0, segment)
         appended.push(segment)
-        segmentIndices.set(binding.source.id, index)
         bindingsBySource.set(binding.source.id, new Set([node]))
       }
+      // Only the inserted interval and its following sources move in the local
+      // array. Their queue orders stay stable, so patch never renumbers history.
+      for (let index = appendIndex; index < segments.length; index++) segmentIndices.set(segments[index]!.id, index)
       appendSourceSubscriptions(appended)
       if (appended.length > 0) playback.patch(owner, appended, [], current.animate)
       present([...addedIds], adopted, true)
@@ -995,8 +1015,8 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
 
   const processMutations = (result: ConsumedMutations): void => {
     if (stopped) return
-    // A pure append cannot renumber existing paths. Keep all old text, queue
-    // metadata and subscriptions untouched; complex edits retain the safe path below.
+    // A pure append cannot renumber existing paths. It may precede a card footer;
+    // keep that footer's queue order as well as existing paths and subscriptions.
     if (!result.needsScan && result.appendNodes.length > 0 && result.removedNodes.length === 0
       && result.scanRegions.length === 0 && sameOrder(lastOrder, options().order)
       && result.appendNodes.every(append => append.tail && append.node.parentNode === append.target && root.contains(append.node))) {
@@ -1012,9 +1032,22 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
       const last = ordered.at(-1)
       const follows = last === undefined || (appends[0] !== undefined
         && (last.compareDocumentPosition(appends[0].node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)
-      if (follows) {
+      const sharedTarget = appends[0]?.target
+      if (follows || (sharedTarget !== undefined && appends.every(append => append.target === sharedTarget)
+        && contextOf(appends[0]!.node).hiddenRoot === undefined)) {
+        let appendIndex = ordered.length
+        if (!follows) {
+          let low = 0
+          let high = ordered.length
+          while (low < high) {
+            const middle = (low + high) >>> 1
+            if ((ordered[middle]!.compareDocumentPosition(appends[0]!.node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0) low = middle + 1
+            else high = middle
+          }
+          appendIndex = low
+        }
         updateChangedSources(result.sourceNodes)
-        if (!updateAddedSubtrees(appends, [], true)) scan()
+        if (!updateAddedSubtrees(appends, [], appendIndex)) scan()
         return
       }
     }

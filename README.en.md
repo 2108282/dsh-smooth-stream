@@ -1,6 +1,6 @@
 # dsh-smooth-stream
 
-> **Main rebuild candidate 0.11.0-rebuild.10**: Incrementally indexes appended card text, source subscriptions, and playback queue entries; counts only new Unicode suffixes instead of repeatedly decoding the full source. Retains safe fallback paths for prepends, moves, disclosures, and visibility changes. See the [rebuild.10 notes](docs/changes-0.11.0-rebuild.10.md). Android WebView background-dismiss latency still requires device validation after installation.
+> **Main rebuild candidate 0.11.0-rebuild.13**: Builds on rebuild.12 by keeping append-only text inside a card incremental even when a fixed footer/button follows it; Pure QuickChat now uses the Android lifecycle for foreground/background notifications. See the [rebuild.13 notes](docs/changes-0.11.0-rebuild.13.md). Persistent severe stutter after background recovery remains unverified on the device and is not claimed fixed.
 
 > **Transform jumpy AI outputs into a calm, teleprompter-smooth reading experience.**  
 > Physics-based stream rendering and zero-reflow viewport tracking for the DeepSeek Harness (`dsh`) Web UI.
@@ -106,7 +106,7 @@ Verified by local browser-level audit suites:
 
 ### Installation
 
-**`0.11.0-rebuild.10` has not been published to npm.** Source and prebuilt `lib` files are included in the Git commit, with a matching `.tgz` archive produced separately. Installing by npm package name or using an older `dist` download URL will not install this candidate.
+**`0.11.0-rebuild.13` has not been published to npm.** Local builds produce prebuilt `lib` files and a matching `.tgz` archive. Installing by npm package name or using an older `dist` download URL will not install this candidate.
 
 Use the absolute path of the built local plugin directory in DSH's **Plugins → Add plugin** flow. Alternatively, use the existing CLI from your DeepSeek Harness checkout:
 
@@ -120,7 +120,7 @@ If `dsh` is in your system `PATH`:
 dsh plugin --profile web add /absolute/path/dsh-smooth-stream-unified
 ```
 
-Replace `web` with the intended profile. If you create an archive yourself, its actual `.tgz` absolute path can replace the directory. Follow the plugin manager's application result after installation; a load log alone does not validate page behavior or animation quality. Plugin replacement is left to the user; this round does not install, publish to npm, or restart DSH.
+Replace `web` with the intended profile. If you create an archive yourself, its actual `.tgz` absolute path can replace the directory. Follow the plugin manager's application result to determine whether the change is applied or needs a refresh or restart; a load log alone does not validate page behavior or animation quality. This candidate has not been published to npm.
 
 To uninstall: `pnpm dsh plugin --profile web remove dsh-smooth-stream`.
 
@@ -130,8 +130,9 @@ To uninstall: `pnpm dsh plugin --profile web remove dsh-smooth-stream`.
 
 | DSH kernel | This plugin |
 |---|---|
-| `0.2.3-alpha.2` | Validated against the current `ui-conversation`, `ui-chat`, `ui-renderer`, and settings contracts |
-| `0.1.x` | Use an earlier compatible release; this branch requires `>=0.2.3-alpha.2 <0.3.0` |
+| `0.2.3-alpha.3` | Corresponding `ui-conversation`, `ui-chat`, `ui-renderer`, and settings contracts with React 19 development and tests |
+| `0.2.3-alpha.2` | Use `0.11.0-rebuild.10`; this candidate requires alpha.3 or later |
+| `0.1.x` | Use an earlier compatible release; this branch requires `>=0.2.3-alpha.3 <0.3.0` |
 
 The official keyed renderer remains responsible for content and interaction. Assistant, tool, and other visible chat-card text share one SessionPlayback queue; nodes not taken over are returned to the official renderer. Reasoning summaries and expanded bodies share the playback clock.
 

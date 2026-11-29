@@ -37,7 +37,7 @@ describe('renderer adapter', () => {
     expect(entry.component).not.toBe(Official)
     const view = render(createElement(entry.component as never, { label: 'forwarded' }))
     expect(view.getByText('forwarded')).toBeTruthy()
-    expect(Official).toHaveBeenCalledWith(expect.objectContaining({ label: 'forwarded' }), {})
+    expect(Official.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ label: 'forwarded' }))
     dispose()
     expect(entry.component).toBe(Official)
   })

@@ -64,6 +64,76 @@ afterEach(() => {
 })
 
 describe('SessionPlayback', () => {
+  it.each([80, 160, 320])('registers and removes %i independent history owners without rebuilding the full queue', async (count: number) => {
+    const playback = createPlayback()
+    const state = playback as unknown as {
+      owners: Map<string, unknown>
+      orderedIndices: Map<string, number>
+      rebuildOrder(): void
+    }
+    const owners = vi.spyOn(state.owners, Symbol.iterator)
+    const rebuild = vi.spyOn(state, 'rebuildOrder')
+    const writes = vi.spyOn(state.orderedIndices, 'set')
+    // A Flow registers each source separately; one bulk history owner misses
+    // the mount-time cost, including multiple blocks belonging to one node.
+    for (let index = 0; index < count; index++) {
+      playback.upsert(`history-owner:${index}`, Array.from({ length: 3 }, (_, block) =>
+        segment(`history:${index}:${block}`, [index, block], 'already visible')), false)
+      expect(playback.readCurrent(`history:${index}:2`)).toEqual({
+        text: 'already visible', entered: true, pending: false,
+      })
+    }
+    await settle()
+    expect(owners).not.toHaveBeenCalled()
+    expect(rebuild).not.toHaveBeenCalled()
+    expect(writes).toHaveBeenCalledTimes(count * 3)
+
+    writes.mockClear()
+    // Tail departure needs no index rewrites for surviving history sources.
+    for (let index = count - 1; index >= 0; index--) playback.remove(`history-owner:${index}`)
+    await settle()
+    expect(owners).not.toHaveBeenCalled()
+    expect(rebuild).not.toHaveBeenCalled()
+    expect(writes).not.toHaveBeenCalled()
+    expect(playback.read('history:0:0').entered).toBe(false)
+  })
+
+  it.each([80, 160, 320])('adopts only new blocks while %i independent owners mount with playback disabled', async (count: number) => {
+    const playback = createPlayback()
+    playback.setEnabled(false)
+    const consume = vi.spyOn(playback as unknown as { consumeTo(...args: unknown[]): void }, 'consumeTo')
+    for (let index = 0; index < count; index++) {
+      playback.upsert(`owner:${index}`, Array.from({ length: 3 }, (_, block) =>
+        segment(`source:${index}:${block}`, [index, block], 'native snapshot', index % 2 === 0)), true)
+    }
+    expect(consume).toHaveBeenCalledTimes(count * 3)
+    await settle()
+    expect(playback.read('source:0:0').text).toBe('native snapshot')
+    expect(playback.read(`source:${count - 1}:2`).text).toBe('native snapshot')
+    expect(frames.size).toBe(0)
+  })
+
+  it.each(['upsert', 'updateSegments', 'patch'] as const)('keeps disabled edits through %s local without hiding completed successors', async (method: 'upsert' | 'updateSegments' | 'patch') => {
+    const playback = createPlayback()
+    playback.upsert('history', Array.from({ length: 1000 }, (_, index) =>
+      segment(`history:${index}`, [index], 'history')), false)
+    playback.upsert('source', [segment('edited', [1000], 'before')], false)
+    playback.upsert('successor', [segment('successor', [1001], 'still visible')], true)
+    playback.setEnabled(false)
+    await settle()
+    const consume = vi.spyOn(playback as unknown as { consumeTo(...args: unknown[]): void }, 'consumeTo')
+    for (let index = 0; index < 20; index++) {
+      const sources = [{ ...segment('edited', [1000], `rewrite ${index}`, false), generation: index }]
+      if (method === 'patch') playback.patch('source', sources, [], true)
+      else playback[method]('source', sources, true)
+      expect(playback.readCurrent('successor').text).toBe('still visible')
+      expect(playback.readCurrent('edited').text).toBe(`rewrite ${index}`)
+    }
+    expect(consume).toHaveBeenCalledTimes(20)
+    await settle()
+    expect(frames.size).toBe(0)
+  })
+
   it('patches tail sources without walking history owners or rebuilding all queue indices', async () => {
     const playback = createPlayback()
     for (let index = 0; index < 80; index++) {
@@ -105,6 +175,27 @@ describe('SessionPlayback', () => {
     playback.remove('newer')
     await settle()
     expect(playback.read('shared').entered).toBe(false)
+  })
+
+  it('preserves shared state while upsert membership changes keep the newest owner order', async () => {
+    const playback = createPlayback()
+    const ordered = () => (playback as unknown as { ordered: PlaybackSegment[] }).ordered.map(source => source.id)
+    playback.upsert('older', [segment('shared', [1], 'initial')], false)
+    playback.upsert('middle', [segment('middle', [3], 'middle')], false)
+    playback.upsert('newer', [segment('shared', [5], 'newer')], false)
+    // Even a non-active owner synchronously updates the shared source state.
+    // Its structural edit must not steal order from the later registration.
+    playback.upsert('older', [segment('shared', [1], 'updated'), segment('extra', [2], 'extra')], false)
+    expect(playback.readCurrent('shared').text).toBe('updated')
+    expect(ordered()).toEqual(['extra', 'middle', 'shared'])
+    playback.remove('newer')
+    expect(playback.readCurrent('shared').text).toBe('updated')
+    expect(ordered()).toEqual(['shared', 'extra', 'middle'])
+    playback.upsert('older', [segment('extra', [6], 'moved')], false)
+    expect(playback.readCurrent('shared').entered).toBe(false)
+    expect(ordered()).toEqual(['middle', 'extra'])
+    await settle()
+    expect(playback.read('extra').text).toBe('moved')
   })
 
   it('updates shifted indices on interior insertion and removal, then falls back safely for a real reorder', async () => {

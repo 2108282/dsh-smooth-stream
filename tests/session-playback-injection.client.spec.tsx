@@ -11,7 +11,7 @@ import type {
   ConversationMatch, ConversationNodeDefinition, ConversationViewDefinition, ConversationViewNode,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { SessionPlaybackFlow, SessionPlaybackNode, useSessionPlayback } from '../src/client/sessionPlaybackReact.tsx'
+import { PlaybackScope, SessionPlaybackFlow, SessionPlaybackNode, useSessionPlayback } from '../src/client/sessionPlaybackReact.tsx'
 import { SessionPlayback } from '../src/client/sessionPlayback.ts'
 import { installEntryBaselineSource, type EntryBaselineBinding, type EntryBaselineWindow } from '../src/client/entryBaseline.ts'
 import * as followHost from '../src/client/FollowHost.tsx'
@@ -204,7 +204,7 @@ function entry(key: string, groupPart?: string): Entry {
 }
 
 /** Only the shipped Inner renderers are replaced; all admission, projection and clocks are real. */
-function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolean; markdown?: boolean; children?: boolean; cold?: boolean; managedKinds?: readonly string[]; settings?: Partial<StreamSettings> } = {}) {
+function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolean; markdown?: boolean; children?: boolean; cold?: boolean; groupSelectors?: boolean; managedKinds?: readonly string[]; settings?: Partial<StreamSettings> } = {}) {
   const source = cell(new Map<string, SourceNode>())
   let sessionId = 'single-clock-session'
   type WireEntry = EntryBaselineWindow['entries'][number]
@@ -267,7 +267,8 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
     return events.sort((a, b) => a.event.seq - b.event.seq)
   }
   const groupSource = cell(new Map<string, Group>())
-  let builder = { get: (key: string) => source.getSnapshot().get(key) }
+  const lookup = vi.fn((key: string) => source.getSnapshot().get(key))
+  let builder = { get: lookup }
   const chat = { nodes: builder }
   const preferences = cell<StreamSettings>({ ...DEFAULT_STREAM_SETTINGS, enabled: true, controlScroll: false, ...options.settings })
   const ready = cell(options.ready ?? true)
@@ -293,8 +294,7 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
       children: createElement(MarkdownText, { text, streaming: running, labels }) }) : text
   let entries: readonly Entry[] = []
   const useChatNode = ((key: string, selector: (node: SourceNode | undefined) => unknown = value => value) => {
-    const node = useSyncExternalStore(source.subscribe, () => source.getSnapshot().get(key), () => source.getSnapshot().get(key))
-    return selector(node)
+    return useSyncExternalStore(source.subscribe, () => selector(source.getSnapshot().get(key)), () => selector(source.getSnapshot().get(key)))
   }) as ChatFlowSlotProps['useChatNode']
   const useChatGroup = ((key: string, selector: (group: Group | undefined) => unknown = value => value) => {
     const group = useSyncExternalStore(groupSource.subscribe, () => groupSource.getSnapshot().get(key), () => groupSource.getSnapshot().get(key))
@@ -324,7 +324,7 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
     const [mounted] = useState(() => { mounts.push(node.key); return true })
     if (node.kind !== 'assistant-step') return createElement('aside', { 'data-node': node.key },
       createElement('svg', { 'data-card-icon': node.key }),
-      createElement('header', null, `complete ${node.key}`),
+      createElement('header', null, (node.data as { root?: { text?: string } }).root?.text ?? `complete ${node.key}`),
       createElement('button', null, 'official action'))
     return createElement('article', { 'data-node': node.key, 'data-part': props.groupPart, 'data-status': node.data.status, 'data-mounted': String(mounted) },
       ...node.data.blocks.map((block, index) => {
@@ -352,11 +352,22 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
       createElement('header', null, groupKey),
       ...group.members.map(member => createElement(Seat, { key: `${member.key}:${member.groupPart ?? ''}`, flow, nodeKey: member.key, groupPart: member.groupPart })))
   }
+  function GroupSelectorSeat({ flow, groupKey }: { flow: ChatFlowSlotProps; groupKey: string }) {
+    // Match the shipped ChatGroupSeat's separate selectors on the same group.
+    const members = flow.useChatGroup(groupKey as never, group => group?.members)
+    const turn = flow.useChatGroup(groupKey as never, group => group?.data.turn)
+    const closed = flow.useChatGroup(groupKey as never, group => group?.data.closed)
+    return members === undefined ? null : createElement('section', {
+      'data-group': groupKey, 'data-group-turn': turn, 'data-group-closed': String(closed),
+    }, ...members.map(member => createElement(Seat, {
+      key: `${member.key}:${member.groupPart ?? ''}`, flow, nodeKey: member.key, groupPart: member.groupPart,
+    })))
+  }
   const FlowInner = (flow: ChatFlowSlotProps) => {
     seenFlows.push(flow)
     return createElement('main', null, ...flow.entries.map(item => item.kind === 'node'
       ? createElement(Seat, { key: `${item.key}:${item.groupPart ?? ''}`, flow, nodeKey: item.key, groupPart: item.groupPart })
-      : createElement(GroupSeat, { key: item.key, flow, groupKey: item.key })))
+      : createElement(options.groupSelectors ? GroupSelectorSeat : GroupSeat, { key: item.key, flow, groupKey: item.key })))
   }
   const extras = { renderSlot: slot, renderFactorySlot: () => null, t,
     openFile: vi.fn(), forkAt: vi.fn(), loadImage: Object.assign(async () => '', { peek: () => undefined }) }
@@ -373,9 +384,9 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
     return options.strict ? createElement(StrictMode, null, flow) : flow
   }
   return {
-    tree, props, preferences, ready, seenNodes, seenFlows, mounts, slot, t, extras, FlowInner, NodeInner, sessions,
+    tree, props, preferences, ready, seenNodes, seenFlows, mounts, slot, t, extras, FlowInner, NodeInner, sessions, lookup,
     replaceBuilder() {
-      builder = { get: (key: string) => source.getSnapshot().get(key) }
+      builder = { get: lookup }
       chat.nodes = builder
     },
     set(values: SourceNode[], nextEntries: readonly Entry[] = values.map(node => entry(node.key)),
@@ -418,8 +429,8 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
       entries = window.seats
       source.set(new Map(window.nodes.map(node => [node.key, node])))
     },
-    group(key: string, members: (string | { key: string; groupPart: string })[]) {
-      groupSource.set(new Map([[key, { key, data: { closed: false }, members: members.map(value => ({ kind: 'node', ...(typeof value === 'string' ? { key: value } : value) })) } as unknown as Group]]))
+    group(key: string, members: (string | { key: string; groupPart: string })[], data: { closed?: boolean; turn?: number } = {}) {
+      groupSource.set(new Map([[key, { key, data: { closed: false, turn: 1, ...data }, members: members.map(value => ({ kind: 'node', ...(typeof value === 'string' ? { key: value } : value) })) } as unknown as Group]]))
     },
     useRuntime(Flow: ComponentType<ChatFlowSlotProps>, Node: ComponentType<ProbeOwner>) { FlowRenderer = Flow; NodeRenderer = Node },
   }
@@ -433,6 +444,245 @@ function text(container: HTMLElement, key: string, block = 0, groupPart?: string
 }
 
 describe('session playback injected into the official flow and keyed renderers', () => {
+  it('does not attach per-card growth observers to settled history', async () => {
+    const observe = vi.fn()
+    vi.stubGlobal('ResizeObserver', class {
+      observe = observe
+      unobserve() {}
+      disconnect() {}
+    })
+    const f = fixture({ settings: { controlScroll: true } })
+    f.set(Array.from({ length: 120 }, (_, index) => tool(`tool:${index + 1}`)))
+    const view = render(f.tree())
+    await paint(2)
+    expect(view.container.querySelectorAll('aside[data-node]')).toHaveLength(120)
+    expect(observe).not.toHaveBeenCalled()
+  })
+
+  it('keeps live atomic payload updates behind the native presentation and DOM text barriers without re-registering', async () => {
+    type HostProps = Parameters<typeof followHost.FollowHost>[0]
+    const gates = new Map<string, HostProps>()
+    vi.spyOn(followHost, 'FollowHost').mockImplementation((props: HostProps) => {
+      const child = props.children as ReactElement<{ node?: SourceNode }>
+      const key = child.props.node?.key
+      if (key !== undefined && props.onEntranceSettled !== undefined) gates.set(key, props)
+      return createElement('div', { ref: props.hostRef }, props.children)
+    })
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 0, y: 0, left: 0, top: 0, right: 300, bottom: 120, width: 300, height: 120,
+      toJSON: () => ({}),
+    })
+    const port = document.createElement('div')
+    port.setAttribute('data-conversation-scroll', '')
+    Object.defineProperty(port, 'clientHeight', { configurable: true, value: 500 })
+    document.body.appendChild(port)
+    const f = fixture({ settings: { controlScroll: true } })
+    const view = render(f.tree(), { container: port })
+    try {
+      const card = tool('tool:1')
+      const following = assistant('assistant:2', 'answer after the live card drains')
+      let payload = 'live native tool payload '.repeat(40)
+      const updatedCard = () => ({ ...card, data: { root: { callId: card.key, text: payload } } }) as SourceNode
+      await act(async () => {
+        f.set([updatedCard(), following])
+        view.rerender(f.tree())
+      })
+      const header = () => row(view.container, card.key)?.querySelector('header')?.textContent ?? ''
+      expect(row(view.container, card.key)).not.toBeNull()
+      expect(gates.get(card.key)?.entrance).toBe(true)
+      await paint(4)
+      expect(row(view.container, following.key)).toBeNull()
+      await act(async () => { gates.get(card.key)!.onEntranceSettled!() })
+      await until(() => header().length > 0)
+      expect(header().length).toBeLessThan(payload.length)
+      const register = vi.spyOn(PlaybackScope.prototype, 'register')
+      const upsert = vi.spyOn(SessionPlayback.prototype, 'upsert')
+      for (let index = 1; index <= 3; index++) {
+        payload += ` appended live payload ${index} `.repeat(4)
+        await act(async () => { f.set([updatedCard(), following]) })
+        await paint(2)
+        expect(payload.startsWith(header())).toBe(true)
+        expect(header().length).toBeLessThan(payload.length)
+        expect(row(view.container, following.key)).toBeNull()
+      }
+      const owner = JSON.stringify([card.key, ''])
+      expect(register.mock.calls.filter(([key]: Parameters<PlaybackScope['register']>) => key === owner)).toHaveLength(0)
+      expect(upsert.mock.calls.filter(([key]: Parameters<SessionPlayback['upsert']>) => key === owner)).toHaveLength(0)
+      await until(() => header() === payload)
+      await until(() => text(view.container, following.key) === 'answer after the live card drains')
+    } finally {
+      view.unmount()
+      port.remove()
+    }
+  })
+
+  it('releases each admitted group selector subscription under StrictMode while keeping native group data current', async () => {
+    const subscriptions: { owners: readonly string[]; active: boolean; playback: SessionPlayback }[] = []
+    const originalSubscribe = PlaybackScope.prototype.subscribeOwners
+    vi.spyOn(PlaybackScope.prototype, 'subscribeOwners').mockImplementation(function (
+      this: PlaybackScope, owners: readonly string[], listener: () => void,
+    ) {
+      const record = { owners, active: true, playback: this.playback }
+      subscriptions.push(record)
+      const off = originalSubscribe.call(this, owners, listener)
+      return () => { record.active = false; off() }
+    })
+    const f = fixture({ strict: true, groupSelectors: true })
+    const empty = assistant('assistant:1', '', { status: 'running', blocks: [] })
+    const entries = [{ kind: 'group', key: 'process:1' } as Entry]
+    f.group('process:1', [empty.key])
+    f.set([empty], entries)
+    const view = render(f.tree())
+    const owner = JSON.stringify([empty.key, ''])
+    const activeSubscriptions = () => subscriptions.filter(record => record.active && record.owners.includes(owner))
+    expect(view.container.querySelector('[data-group]')).toBeNull()
+    expect(activeSubscriptions()).toHaveLength(3)
+    const sourceSubscriptions: { active: boolean }[] = []
+    const playback = subscriptions[0]!.playback
+    const originalSourceSubscribe = playback.subscribeSourceChanges
+    vi.spyOn(playback, 'subscribeSourceChanges').mockImplementation((
+      ids: Iterable<string>, listener: Parameters<SessionPlayback['subscribeSourceChanges']>[1],
+    ) => {
+      const record = { active: true }
+      sourceSubscriptions.push(record)
+      const off = originalSourceSubscribe(ids, listener)
+      return Object.assign(() => { record.active = false; off() }, { add: off.add, remove: off.remove })
+    })
+    await act(async () => {
+      f.set([assistant(empty.key, 'first visible group block', { status: 'running', sealed: [true] })], entries)
+    })
+    await until(() => view.container.querySelector('[data-group]') !== null)
+    expect(activeSubscriptions()).toHaveLength(0)
+    // Owner notifications bind the three gate subscriptions before the newly
+    // admitted renderer installs its own independent source subscription.
+    expect(sourceSubscriptions.length).toBeGreaterThanOrEqual(3)
+    expect(sourceSubscriptions.slice(0, 3).every(record => !record.active)).toBe(true)
+    const registrations = subscriptions.length
+    await act(async () => {
+      f.group('process:1', [empty.key, 'assistant:2'], { closed: true, turn: 2 })
+      f.set([assistant(empty.key, 'first visible group block'), assistant('assistant:2', 'second member')], entries)
+    })
+    const group = view.container.querySelector('[data-group]')!
+    expect(group.getAttribute('data-group-turn')).toBe('2')
+    expect(group.getAttribute('data-group-closed')).toBe('true')
+    await until(() => row(view.container, 'assistant:2') !== null)
+    expect(subscriptions).toHaveLength(registrations)
+    expect(activeSubscriptions()).toHaveLength(0)
+    view.unmount()
+    await act(async () => { await Promise.resolve() })
+    expect(subscriptions.some(record => record.active)).toBe(false)
+    expect(sourceSubscriptions.some(record => record.active)).toBe(false)
+  })
+
+  it('rebinds a pending group when its unchanged key replaces an empty member before the new first block', async () => {
+    const f = fixture()
+    const first = assistant('assistant:1', '', { status: 'running', blocks: [] })
+    const next = assistant('assistant:2', '', { status: 'running', blocks: [] })
+    const entries = [{ kind: 'group', key: 'process:1' } as Entry]
+    f.group('process:1', [first.key])
+    f.set([first, next], entries)
+    const view = render(f.tree())
+    expect(view.container.querySelector('[data-group]')).toBeNull()
+    await act(async () => { f.group('process:1', [next.key]) })
+    expect(view.container.querySelector('[data-group]')).toBeNull()
+    await act(async () => {
+      f.set([first, assistant(next.key, 'new member first block', { status: 'running', sealed: [true] })], entries)
+    })
+    await until(() => row(view.container, next.key) !== null)
+    expect(row(view.container, first.key)).toBeNull()
+    await until(() => text(view.container, next.key) === 'new member first block')
+  })
+
+  it('preserves a shared source cursor when one of its two mounted owners leaves the group', async () => {
+    const f = fixture({ strict: true })
+    const view = render(f.tree())
+    const answer = 'shared source keeps its already visible prefix '.repeat(30)
+    const node = assistant('assistant:1', answer, { status: 'running' })
+    const entries = [entry(node.key), { kind: 'group', key: 'process:1' } as Entry]
+    await act(async () => {
+      f.group('process:1', [{ key: node.key, groupPart: 'response' }])
+      f.set([node], entries)
+      view.rerender(f.tree())
+    })
+    await until(() => (text(view.container, node.key) ?? '').length > 0)
+    const prefix = text(view.container, node.key)!
+    expect(prefix.length).toBeLessThan(answer.length)
+    expect(row(view.container, node.key, 'response')).not.toBeNull()
+    await act(async () => { f.group('process:1', []); await Promise.resolve() })
+    expect(row(view.container, node.key, 'response')).toBeNull()
+    expect(text(view.container, node.key)!.startsWith(prefix)).toBe(true)
+    const complete = `${answer} final suffix after the duplicate owner departs`
+    await act(async () => {
+      f.set([assistant(node.key, complete, { status: 'running', sealed: [true] })], entries)
+    })
+    await until(() => text(view.container, node.key) === complete)
+  })
+
+  it.each([10, 100, 500])('updates %i tool payloads without re-registering the atomic playback source', async (count: number) => {
+    const f = fixture()
+    const card = tool('tool:1')
+    f.set([card])
+    const view = render(f.tree())
+    await act(async () => { await Promise.resolve() })
+    const register = vi.spyOn(PlaybackScope.prototype, 'register')
+    const upsert = vi.spyOn(SessionPlayback.prototype, 'upsert')
+    f.seenNodes.length = 0
+    for (let index = 1; index <= count; index++) {
+      await act(async () => {
+        f.set([{ ...card, data: { root: { callId: card.key, text: `updated ${index}` } } } as SourceNode])
+      })
+    }
+    expect(register).not.toHaveBeenCalled()
+    expect(upsert.mock.calls.filter(([owner]: Parameters<SessionPlayback['upsert']>) => owner === JSON.stringify([card.key, '']))).toHaveLength(0)
+    expect(f.seenNodes.at(-1)?.node.data).toMatchObject({ root: { text: `updated ${count}` } })
+    expect(row(view.container, card.key)?.querySelector('header')?.textContent).toBe(`updated ${count}`)
+  })
+
+  it('still registers atomic ordering and interruption changes after payload-only updates', async () => {
+    const f = fixture()
+    const view = render(f.tree())
+    const card = tool('tool:1')
+    await act(async () => { f.set([card]); view.rerender(f.tree()) })
+    const upsert = vi.spyOn(SessionPlayback.prototype, 'upsert')
+    const interrupted = { ...card, location: { kind: 'step',
+      turn: { turn: 1, status: 'closed', end: { data: { reason: { kind: 'aborted' } } } },
+      step: { turn: 1, step: 1, status: 'closed' },
+    } } as unknown as SourceNode
+    await act(async () => { f.set([interrupted]) })
+    expect(upsert.mock.calls.find(([owner]: Parameters<SessionPlayback['upsert']>) => owner === JSON.stringify([card.key, '']))?.[2]).toBe(false)
+    upsert.mockClear()
+    const moved = { ...interrupted, anchorSeq: card.anchorSeq + 10 } as SourceNode
+    await act(async () => { f.set([moved]) })
+    expect(upsert.mock.calls.find(([owner]: Parameters<SessionPlayback['upsert']>) => owner === JSON.stringify([card.key, '']))?.[1][0]?.order[0]).toBe(moved.anchorSeq)
+  })
+
+  it('does not recheck pending groups during unrelated playback, and observes a later first block', async () => {
+    const f = fixture()
+    const view = render(f.tree())
+    const empty = assistant('assistant:1', '', { status: 'running', blocks: [] })
+    const registration = vi.spyOn(PlaybackScope.prototype, 'register')
+    await act(async () => {
+      f.group('process:1', ['assistant:1'])
+      f.set([empty], [{ kind: 'group', key: 'process:1' } as Entry])
+      view.rerender(f.tree())
+    })
+    expect(view.container.querySelector('[data-group]')).toBeNull()
+    const playback = registration.mock.contexts[0]!.playback
+    const instance = vi.spyOn(playback, 'read')
+    f.lookup.mockClear()
+    // No parent or Chat update: only another playback source is changing.
+    await act(async () => { playback.upsert('unrelated', [{ id: 'unrelated', order: [0], text: 'unrelated text', sealed: true }], true) })
+    await paint(3)
+    expect(instance).not.toHaveBeenCalled()
+    expect(f.lookup).not.toHaveBeenCalled()
+    expect(view.container.querySelector('[data-group]')).toBeNull()
+    await act(async () => {
+      f.set([assistant('assistant:1', 'first block arrived', { status: 'running', sealed: [true] })])
+    })
+    await until(() => view.container.querySelector('[data-group]') !== null)
+    expect(row(view.container, 'assistant:1')).not.toBeNull()
+  })
+
   it('keeps historical renderers and registrations idle across continuing live delta packets', async () => {
     const f = fixture()
     const history = Array.from({ length: 40 }, (_, index) => assistant(`assistant:${index}`, `history ${index}`, { closed: true }))
@@ -555,6 +805,63 @@ describe('session playback injected into the official flow and keyed renderers',
     playback.upsert('after-unmount', [{ id: 'after-unmount', order: [3], text: 'disposed', sealed: true }], false)
     await act(async () => { await Promise.resolve() })
     expect(playback.read('after-unmount').text).toBe('')
+  })
+
+  it.each([false, true])('retains real history, groups and a live source across Suspense hiding (strict=%s)', async (strict: boolean) => {
+    const f = fixture({ strict })
+    const history = [assistant('assistant:0', 'already read', { closed: true }), tool('tool:1')]
+    f.group('process:1', ['tool:1'])
+    const seats = [entry('assistant:0'), { kind: 'group', key: 'process:1' } as Entry]
+    f.set(history, seats)
+    let suspended = false
+    let resolveGate: () => void = () => {}
+    const gate = new Promise<void>(resolve => { resolveGate = resolve })
+    const captured: { scope: ReturnType<typeof useSessionPlayback> } = { scope: null }
+    const Inner: ComponentType<ChatFlowSlotProps> = props => {
+      captured.scope = useSessionPlayback()
+      if (suspended) throw gate
+      return createElement(f.FlowInner, props)
+    }
+    const settings: SettingsSource = { getSnapshot: f.preferences.getSnapshot, subscribe: f.preferences.subscribe }
+    const managedNodeKinds = new Set(['assistant-step', 'tool-call'])
+    const Flow: ComponentType<ChatFlowSlotProps> = props => createElement(SessionPlaybackFlow, {
+      Inner, props, settings, managedNodeKinds,
+    })
+    const Node: ComponentType<ProbeOwner> = owner => createElement(SessionPlaybackNode, { Inner: f.NodeInner, owner: owner as never })
+    f.useRuntime(Flow, Node)
+    const tree = () => createElement(Suspense, { fallback: createElement('output', null, 'waiting for reconnect') }, f.tree())
+    const view = render(tree())
+    await paint(2)
+    const scope = captured.scope
+    if (scope === null) throw new Error('expected a playback scope')
+    const answer = 'live response after tool '.repeat(20)
+    const live = assistant('assistant:2', answer, { status: 'running', sealed: [false] })
+    await act(async () => { f.set([...history, live], [...seats, entry(live.key)]); view.rerender(tree()) })
+    await paint(4)
+    const owners = history.concat(live).map(node => JSON.stringify([node.key, '']))
+    const sources = owners.map(owner => [...scope.sourceIds(owner)])
+    const liveId = sources[2]![0]!
+    const prefix = scope.playback.readCurrent(liveId).text
+    expect(prefix.length).toBeGreaterThan(0)
+    expect(prefix.length).toBeLessThan(answer.length)
+
+    await act(async () => { suspended = true; view.rerender(tree()) })
+    expect(view.getByText('waiting for reconnect')).toBeTruthy()
+    await act(async () => { await Promise.resolve() })
+    expect(owners.map(owner => [...scope.sourceIds(owner)])).toEqual(sources)
+    expect(scope.playback.readCurrent(liveId).text).toBe(prefix)
+
+    await act(async () => { suspended = false; resolveGate(); await Promise.resolve() })
+    expect(captured.scope).toBe(scope)
+    expect(owners.map(owner => [...scope.sourceIds(owner)])).toEqual(sources)
+    expect(text(view.container, 'assistant:0')).toBe('already read')
+    expect(view.container.querySelector('[data-group="process:1"]')).not.toBeNull()
+    expect(scope.playback.readCurrent(liveId).text).toBe(prefix)
+    await paint(3)
+    expect(scope.playback.readCurrent(liveId).text.length).toBeGreaterThan(prefix.length)
+    view.unmount()
+    await act(async () => { await Promise.resolve() })
+    expect(scope.sourceIds(owners[0]!)).toEqual([])
   })
 
   it('serializes multiple assistant rows and admits each tool card and group atomically', async () => {

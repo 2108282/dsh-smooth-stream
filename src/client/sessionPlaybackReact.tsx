@@ -2,7 +2,7 @@ import {
   createContext, createElement, Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect,
   useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode,
 } from 'react'
-import type { AssistantBlock, ChatFlowSlotProps, ChatNode, ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
+import type { AssistantBlock, ChatConversationViewNode, ChatFlowSlotProps, ChatNode, ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import { PRESET_CONFIG, type StreamSmoothingPreset } from './streamPresets.ts'
 import type { SettingsSource } from './flowPresentationAdapter.tsx'
 import { SessionPlayback, type PlaybackDisplay, type PlaybackSegment } from './sessionPlayback.ts'
@@ -34,6 +34,26 @@ interface PlaybackBlockIdentity {
   wireIndex: number | undefined
 }
 interface SourceSegment extends PlaybackSegment { live: boolean }
+const EMPTY_SOURCE_IDS: readonly string[] = []
+function sameSource(left: SourceSegment, right: SourceSegment): boolean {
+  return left.id === right.id && left.text === right.text && left.sealed === right.sealed
+    && left.hidden === right.hidden && left.live === right.live && left.generation === right.generation
+    && left.baselineChars === right.baselineChars && left.awaitPresentation === right.awaitPresentation
+    && left.order.length === right.order.length && left.order.every((value, index) => value === right.order[index])
+}
+function terminalReason(node: SourceNode | undefined): string | undefined {
+  const location = node?.location
+  return location?.kind === 'turn' || location?.kind === 'step' ? location.turn.end?.data.reason.kind : undefined
+}
+function sameAtomicSource(left: SourceNode | undefined, right: SourceNode | undefined): boolean {
+  if (left === right) return true
+  if (left === undefined || right === undefined || left.kind === 'assistant-step' || right.kind === 'assistant-step') return false
+  const a = left.location
+  const b = right.location
+  return left.key === right.key && left.kind === right.kind && left.anchorSeq === right.anchorSeq
+    && terminalReason(left) === terminalReason(right) && a.kind === b.kind
+    && (a.kind !== 'step' || (b.kind === 'step' && a.step.turn === b.step.turn && a.step.step === b.step.step))
+}
 function blockIds(scope: PlaybackScope, node: SourceNode): string[] {
   // Playback progress belongs to the source block, not to the renderer's
   // current visual partition (reasoning/response/grouped/ungrouped).
@@ -57,11 +77,17 @@ export class PlaybackScope {
   private readonly animations = new Map<string, ReadonlySet<string>>()
   private readonly animatedSegments = new Map<string, number>()
   private readonly tools = new Map<string, SourceNode>()
+  private readonly stepTools = new Map<string, Map<string, number>>()
+  private readonly stepBoundaries = new Map<string, number>()
   private readonly orders = new Map<string, readonly number[]>()
   private revision = 0
   private readonly listeners = new Set<() => void>()
+  private readonly controlListeners = new Map<string, Set<() => void>>()
+  private readonly controlRevisions = new Map<string, number>()
   private readonly flags = new Map<string, Map<string, boolean>>()
   private readonly registrations = new Map<string, symbol>()
+  private readonly sources = new Map<string, { segments: readonly SourceSegment[]; animate: boolean; ids: readonly string[] }>()
+  private readonly sourceListeners = new Map<string, Set<() => void>>()
   private readonly admittedBlocks = new Set<string>()
   private readonly blockIdentities = new Map<string, { node: SourceNode; blocks: readonly PlaybackBlockIdentity[] }>()
   constructor(readonly baseline: EntryBaseline) {}
@@ -72,6 +98,22 @@ export class PlaybackScope {
     if (this.admittedBlocks.size > 2048) this.admittedBlocks.delete(this.admittedBlocks.values().next().value!)
   }
   cardOrder(owner: string): readonly number[] { return this.orders.get(owner) ?? [] }
+  sourceIds(owner: string): readonly string[] { return this.sources.get(owner)?.ids ?? EMPTY_SOURCE_IDS }
+  subscribeOwners(owners: readonly string[], listener: () => void): () => void {
+    const keys = new Set(owners)
+    for (const key of keys) {
+      let listeners = this.sourceListeners.get(key)
+      if (listeners === undefined) this.sourceListeners.set(key, listeners = new Set())
+      listeners.add(listener)
+    }
+    return () => {
+      for (const key of keys) {
+        const listeners = this.sourceListeners.get(key)
+        listeners?.delete(listener)
+        if (listeners?.size === 0) this.sourceListeners.delete(key)
+      }
+    }
+  }
   hasDisclosureState(id: string): boolean { return this.flag(`disclosure-known:${id}`) }
   reasoningCollapsed(id: string): boolean {
     return this.hasDisclosureState(id) ? !this.flag(`expanded:${id}`) : false
@@ -130,50 +172,120 @@ export class PlaybackScope {
     return blocks
   }
   toolBoundary(node: SourceNode): number {
-    const location = node.location
-    if (location.kind !== 'step') return Number.POSITIVE_INFINITY
-    let boundary = Number.POSITIVE_INFINITY
-    for (const tool of this.tools.values()) {
-      if (tool.location.kind === 'step' && tool.location.step.turn === location.step.turn
-        && tool.location.step.step === location.step.step) boundary = Math.min(boundary, tool.anchorSeq)
+    const key = this.toolControl(node)
+    return key === undefined ? Infinity : this.stepBoundary(key)
+  }
+  toolControl(node: SourceNode | undefined): string | undefined {
+    const location = node?.location
+    return location?.kind === 'step' ? `tools:${JSON.stringify([location.step.turn, location.step.step])}` : undefined
+  }
+  private stepBoundary(key: string): number {
+    return this.stepBoundaries.get(key) ?? Infinity
+  }
+  private updateTool(owner: string, node: SourceNode | undefined): void {
+    const previous = this.tools.get(owner)
+    const next = node?.kind === 'tool-call' ? node : undefined
+    if (sameAtomicSource(previous, next)) return
+    const keys = new Set([this.toolControl(previous), this.toolControl(next)])
+    keys.delete(undefined)
+    const before = new Map([...keys].map(key => [key!, this.stepBoundary(key!)]))
+    const previousKey = this.toolControl(previous)
+    if (previousKey !== undefined) {
+      const entries = this.stepTools.get(previousKey)
+      entries?.delete(owner)
+      if (entries?.size === 0) this.stepTools.delete(previousKey)
     }
-    return boundary
+    if (next === undefined) this.tools.delete(owner)
+    else {
+      this.tools.set(owner, next)
+      const key = this.toolControl(next)
+      if (key !== undefined) {
+        let entries = this.stepTools.get(key)
+        if (entries === undefined) this.stepTools.set(key, entries = new Map())
+        entries.set(owner, next.anchorSeq)
+      }
+    }
+    for (const [key, boundary] of before) {
+      // Appending later tools does not rescan their siblings. Recompute only
+      // when the current minimum is removed, moved, or changed.
+      const nextKey = this.toolControl(next)
+      let minimum = boundary
+      if (previousKey === key && previous?.anchorSeq === boundary) {
+        minimum = Infinity
+        for (const seq of this.stepTools.get(key)?.values() ?? []) minimum = Math.min(minimum, seq)
+      } else if (nextKey === key && next !== undefined) minimum = Math.min(minimum, next.anchorSeq)
+      if (minimum === Infinity) this.stepBoundaries.delete(key)
+      else this.stepBoundaries.set(key, minimum)
+    }
+    const changed = [...before].flatMap(([key, boundary]) => boundary === this.stepBoundary(key) ? [] : [key])
+    if (changed.length > 0) this.publish(changed)
   }
   register(owner: string, segments: readonly SourceSegment[], node: SourceNode | undefined): void {
     const sourceKey = sourceIdentity(owner, node)
     if (node?.kind !== 'assistant-step' && segments[0] !== undefined) this.orders.set(owner, segments[0].order)
-    const previousTool = this.tools.get(owner)
-    if (node?.kind === 'tool-call') this.tools.set(owner, node)
-    else this.tools.delete(owner)
-    if ((previousTool?.anchorSeq ?? Infinity) !== (this.tools.get(owner)?.anchorSeq ?? Infinity)) this.publish()
-    const location = node?.location
-    const reason = location?.kind === 'turn' || location?.kind === 'step' ? location.turn.end?.data.reason.kind : undefined
+    this.updateTool(owner, node)
+    const reason = terminalReason(node)
     const interrupted = (node?.kind === 'assistant-step' && node.data.status === 'interrupted')
       || reason === 'error' || reason === 'aborted' || reason === 'interrupted'
+    const animate = !interrupted && segments.some(segment => segment.live)
+    const previous = this.sources.get(owner)
+    if (previous?.animate === animate && previous.segments.length === segments.length
+      && segments.every((segment, index) => sameSource(segment, previous.segments[index]!))) return
+    const ids = segments.map(segment => segment.id)
+    const membershipChanged = previous === undefined || ids.length !== previous.ids.length
+      || ids.some((id, index) => id !== previous.ids[index])
+    this.sources.set(owner, { segments, animate, ids: membershipChanged ? ids : previous.ids })
     const animated = new Set(segments.filter(segment => segment.live && !interrupted).map(segment => segment.id))
     this.setAnimations(owner, animated)
     if (animated.size > 0) this.animatedOwners.add(sourceKey)
     else this.animatedOwners.delete(sourceKey)
     // Provenance, not running status or a renderer's mount time, admits new playback.
     this.playback.upsert(owner, segments, animated.size > 0)
+    if (membershipChanged) for (const listener of [...(this.sourceListeners.get(owner) ?? [])]) listener()
   }
   readonly subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   readonly snapshot = () => this.revision
+  subscribeControls(keys: readonly string[], listener: () => void): () => void {
+    const unique = new Set(keys)
+    for (const key of unique) {
+      let listeners = this.controlListeners.get(key)
+      if (listeners === undefined) this.controlListeners.set(key, listeners = new Set())
+      listeners.add(listener)
+    }
+    return () => {
+      for (const key of unique) {
+        const listeners = this.controlListeners.get(key)
+        listeners?.delete(listener)
+        if (listeners?.size === 0) this.controlListeners.delete(key)
+      }
+    }
+  }
+  controlSnapshot(keys: readonly string[]): number {
+    return keys.reduce((sum, key) => sum + (this.controlRevisions.get(key) ?? 0), 0)
+  }
   flag(key: string): boolean { return [...(this.flags.get(key)?.values() ?? [])].some(Boolean) }
   setFlag(key: string, token: string, value: boolean): () => void {
     const values = this.flags.get(key) ?? new Map<string, boolean>()
     const previous = this.flag(key)
     values.set(token, value)
     this.flags.set(key, values)
-    if (previous !== this.flag(key)) this.publish()
+    if (previous !== this.flag(key)) this.publish([key])
     return () => {
       const before = this.flag(key)
       values.delete(token)
       if (values.size === 0) this.flags.delete(key)
-      if (before !== this.flag(key)) this.publish()
+      if (before !== this.flag(key)) this.publish([key])
     }
   }
-  private publish() { this.revision++; for (const listener of [...this.listeners]) listener() }
+  private publish(keys: readonly string[]) {
+    this.revision++
+    const notified = new Set(this.listeners)
+    for (const key of keys) {
+      this.controlRevisions.set(key, (this.controlRevisions.get(key) ?? 0) + 1)
+      for (const listener of this.controlListeners.get(key) ?? []) notified.add(listener)
+    }
+    for (const listener of notified) listener()
+  }
   retain(owner: string): () => void {
     const token = Symbol(owner)
     this.registrations.set(owner, token)
@@ -185,8 +297,10 @@ export class PlaybackScope {
         this.setAnimations(owner, new Set())
         this.animations.delete(owner)
         this.orders.delete(owner)
-        if (this.tools.delete(owner)) this.publish()
+        this.sources.delete(owner)
+        this.updateTool(owner, undefined)
         this.playback.remove(owner)
+        for (const listener of [...(this.sourceListeners.get(owner) ?? [])]) listener()
       })
     }
   }
@@ -194,6 +308,15 @@ export class PlaybackScope {
 
 const PlaybackContext = createContext<{ scope: PlaybackScope; active: boolean } | null>(null)
 export function useSessionPlayback(): PlaybackScope | null { return useContext(PlaybackContext)?.scope ?? null }
+
+/** Controls affect only their owning row, group, or step, never the entire history. */
+function usePlaybackControls(scope: PlaybackScope, keys: readonly string[]): number {
+  const shape = JSON.stringify(keys)
+  const stable = useMemo(() => keys, [shape])
+  const subscribe = useCallback((listener: () => void) => scope.subscribeControls(stable, listener), [scope, stable])
+  const read = useCallback(() => scope.controlSnapshot(stable), [scope, stable])
+  return useSyncExternalStore(subscribe, read, read)
+}
 
 /** Determine closure only from the plugin projection or a durable assistant settlement. */
 function sealedBlocks(node: NonNullable<SourceNode>): readonly boolean[] {
@@ -210,9 +333,25 @@ function PlaybackNodeSource({ flow, scope, nodeKey, groupPart, order, groupKey, 
   flow: ChatFlowSlotProps; scope: PlaybackScope; nodeKey: string; groupPart?: string | undefined
   order: readonly number[]; groupKey?: string | undefined; managedKinds: ReadonlySet<string>
 }) {
-  const node = flow.useChatNode(nodeKey, value => value) as SourceNode | undefined
-  const controlRevision = useSyncExternalStore(scope.subscribe, scope.snapshot, scope.snapshot)
+  // Atomic card contents belong to the native renderer/DOM bridge. Its queue
+  // placeholder only changes with identity, ordering or interruption metadata.
+  const selected = useRef<SourceNode | undefined>(undefined)
+  const selectSource = useCallback((value: ChatConversationViewNode | undefined) => {
+    const next = value as SourceNode | undefined
+    if (!sameAtomicSource(selected.current, next)) selected.current = next
+    return selected.current
+  }, [])
+  const node = flow.useChatNode(nodeKey, selectSource)
   const owner = identity(nodeKey, groupPart)
+  const ids = node?.kind === 'assistant-step' ? blockIds(scope, node) : EMPTY_SOURCE_IDS
+  const toolControl = node?.kind === 'assistant-step' && !scope.preferences.keepStreamOnToolCall
+    ? scope.toolControl(node) : undefined
+  const controlRevision = usePlaybackControls(scope, [
+    `hidden:${owner}`, `reasoning-hidden:${owner}`,
+    ...(groupKey === undefined ? [] : [`group:${groupKey}`]),
+    ...(toolControl === undefined ? [] : [toolControl]),
+    ...ids.flatMap(id => [`disclosure-known:${id}`, `expanded:${id}`]),
+  ])
   const hidden = scope.flag(`hidden:${owner}`) || (groupKey !== undefined && scope.flag(`group:${groupKey}`))
   const shape = order.join(',')
   const segments = useMemo<readonly SourceSegment[]>(() => {
@@ -261,7 +400,9 @@ function PlaybackNodeSource({ flow, scope, nodeKey, groupPart, order, groupKey, 
     })
   }, [node, owner, shape, controlRevision, hidden, groupPart, managedKinds, scope,
     scope.preferences.thinkAutoExpand, scope.preferences.keepStreamOnToolCall, scope.baselineRevision])
-  useLayoutEffect(() => scope.retain(owner), [scope, owner])
+  // A Suspense hide detaches layout effects without unmounting this source or
+  // rerunning its passive registration. Keep both on the same lifetime.
+  useEffect(() => scope.retain(owner), [scope, owner])
   useLayoutEffect(() => groupKey === undefined ? undefined
     : scope.setFlag(`unmanaged:${groupKey}`, owner, node !== undefined && !managedKinds.has(node.kind)),
   [scope, groupKey, owner, node?.kind, managedKinds])
@@ -355,8 +496,11 @@ function SessionPlaybackFlowScope({ Inner, props, settings, managedNodeKinds, bu
   const useGroupAction = useVisibilityHook(props.useGroupAction, scope)
   const useChatGroup = useMemo(() => function usePlaybackGroup(key: Parameters<ChatFlowSlotProps['useChatGroup']>[0], selector?: (value: unknown) => unknown) {
     const group = props.useChatGroup(key, value => value)
-    useSyncExternalStore(scope.subscribe, scope.snapshot, scope.snapshot)
-    const read = useCallback(() => group?.members.length === 0 || scope.flag(`unmanaged:${key}`) || (group?.members.some(member => {
+    usePlaybackControls(scope, [`unmanaged:${key}`])
+    const admitted = useRef({ key, entered: false })
+    if (admitted.current.key !== key) admitted.current = { key, entered: false }
+    const subscription = useRef<(() => void) | undefined>(undefined)
+    const read = useCallback(() => admitted.current.entered || group?.members.length === 0 || scope.flag(`unmanaged:${key}`) || (group?.members.some(member => {
       const node = builder === undefined ? undefined : (builder as { get(key: string): SourceNode | undefined }).get(member.key)
       if (node === undefined) return false
       if (!managedNodeKinds.has(node.kind)) return true
@@ -368,10 +512,30 @@ function SessionPlaybackFlowScope({ Inner, props, settings, managedNodeKinds, bu
              && scope.playback.read(summaryId(ids[index]!)).entered)))
         : scope.playback.read(segmentId(member.key, -1)).entered
     }) ?? false), [scope, group, builder, managedNodeKinds, key])
-    const entered = useSyncExternalStore(scope.playback.subscribe, read, read)
-    const admitted = useRef({ key, entered: false })
-    if (admitted.current.key !== key) admitted.current = { key, entered: false }
+    const subscribe = useCallback((listener: () => void) => {
+      if (admitted.current.entered) return () => {}
+      const owners = group?.members.map(member => identity(member.key, member.groupPart)) ?? []
+      let offSources: (() => void) | undefined
+      const notify = () => { if (!admitted.current.entered) listener() }
+      const bind = () => {
+        offSources?.()
+        offSources = scope.playback.subscribeSourceChanges(owners.flatMap(owner => scope.sourceIds(owner)), notify)
+      }
+      // Subscribe to membership as well as progress: an initially empty
+      // Assistant may acquire its first block without changing the Chat group.
+      const offOwners = scope.subscribeOwners(owners, () => { bind(); notify() })
+      bind()
+      const off = () => {
+        offOwners()
+        offSources?.()
+        if (subscription.current === off) subscription.current = undefined
+      }
+      subscription.current = off
+      return off
+    }, [scope, group, key])
+    const entered = useSyncExternalStore(subscribe, read, read)
     admitted.current.entered ||= entered
+    useLayoutEffect(() => { if (entered) subscription.current?.() }, [entered])
     const visible = !active || admitted.current.entered ? group : undefined
     return selector ? selector(visible) : visible
   }, [props.useChatGroup, scope, active, builder, managedNodeKinds])
@@ -410,7 +574,8 @@ export function SessionPlaybackNode({ Inner, owner }: { Inner: ComponentType<any
   const subscribe = useCallback((listener: () => void) =>
     scope.playback.subscribeSourceChanges(ids, listener), [scope, ids])
   useSyncExternalStore(subscribe, read, read)
-  useSyncExternalStore(scope.subscribe, scope.snapshot, scope.snapshot)
+  usePlaybackControls(scope, node?.kind === 'assistant-step'
+    ? blockIds(scope, node).flatMap(id => [`disclosure-known:${id}`, `expanded:${id}`]) : EMPTY_SOURCE_IDS)
   if (!active) return createElement(Inner, owner)
   if (node?.kind !== 'assistant-step') {
     return scope.playback.read(segmentId(sourceKey, -1)).entered
@@ -465,7 +630,7 @@ function SessionPlaybackAtomic({ Inner, owner, scope, sourceKey }: {
   }, [scope, id])
   return createElement(FollowHost, {
     active: textPending, entrance: entering && scope.playback.read(id).pending,
-    onEntranceSettled: finish, onGrowth: scope.preferences.controlScroll ? growth : undefined,
+    onEntranceSettled: finish, onGrowth: scope.preferences.controlScroll && awaiting ? growth : undefined,
     entranceExtentRef: extent, speedCpsRef: speed, hostRef: root, revealScaleRef: scope.revealScale,
     predictive: false, controlScroll: scope.preferences.controlScroll,
     children: createElement(Inner, owner),

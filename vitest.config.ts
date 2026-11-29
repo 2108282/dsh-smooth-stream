@@ -87,7 +87,12 @@ function harnessSourcesPlugin(): Plugin {
       const [scope, basename, ...parts] = source.split('/')
       const info = packageInfo(`${scope}/${basename}`, importer)
       if (!info) return null
-      const key = parts.length ? `./${parts.join('/')}` : '.'
+      let key = parts.length ? `./${parts.join('/')}` : '.'
+      // alpha.3 makes these roots empty Host entries in Node. Mirror the
+      // browser module table's root compatibility while sharing /client source.
+      if (key === '.' && (basename === 'dsh-client-ui-primitives' || basename === 'dsh-client-ui-slots')) {
+        key = './client'
+      }
       if (key === './client' && basename === 'dsh-client-ui-renderer') {
         return existingFile(resolve(info.dir, 'src/client/index.ts'))
       }

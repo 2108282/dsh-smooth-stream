@@ -1,6 +1,6 @@
 # dsh-smooth-stream
 
-> **main 重建候选版 0.11.0-rebuild.10**：修复卡片尾部追加时的整卡排序、完整来源订阅重建与全会话队列重排；文字增长只统计新增 Unicode 后缀。保留前置插入、移动、展开与隐藏的安全回退。详见 [rebuild.10 说明](docs/changes-0.11.0-rebuild.10.md)。真实 Android WebView 返回后台延迟仍需安装后验收。
+> **main 重建候选版 0.11.0-rebuild.13**：在 rebuild.12 的历史队列优化上，继续修复正文容器后带固定按钮/页脚时逐条追加仍触发整卡重排的问题；纯净 QuickChat 的前后台通知由 Android 生命周期统一驱动。详见 [rebuild.13 说明](docs/changes-0.11.0-rebuild.13.md)。后台恢复的持续严重卡顿尚未取得实机性能证据，不能视为已解决。
 
 > **让 AI 的长篇生成如提词器般温润流淌。**  
 > 为 DeepSeek Harness（`dsh`）打造的二阶弹簧物理流式渲染与零重排跟随引擎。
@@ -105,7 +105,7 @@
 
 ## 安装与使用
 
-本候选版 **`0.11.0-rebuild.10` 未发布到 npm**。源码与预编译 `lib` 随 Git 提交提供，另生成对应版本的 `.tgz` 安装包；按 npm 包名安装或使用旧版 `dist` 下载地址不会获得本候选版。
+本候选版 **`0.11.0-rebuild.13` 未发布到 npm**。本地源码构建生成预编译 `lib` 和对应版本的 `.tgz` 安装包；按 npm 包名安装或使用旧版 `dist` 下载地址不会获得本候选版。
 
 在 DSH「插件 → 添加插件」中使用构建完成的本地插件目录绝对路径。也可在 DeepSeek Harness 源码根目录通过已有 CLI 安装到目标 profile：
 
@@ -119,7 +119,7 @@ pnpm dsh plugin --profile web add /绝对路径/dsh-smooth-stream-unified
 dsh plugin --profile web add /绝对路径/dsh-smooth-stream-unified
 ```
 
-将示例中的 `web` 替换为实际目标 profile。若自行打包，也可用实际生成的 `.tgz` 绝对路径替代目录。安装后按插件管理结果判断是否已应用；加载日志本身不能证明页面行为或动画观感已通过验收。插件替换由用户手动完成，本轮未执行安装、npm 发布或重启。
+将示例中的 `web` 替换为实际目标 profile。若自行打包，也可用实际生成的 `.tgz` 绝对路径替代目录。安装后按插件管理结果判断是否已应用、是否还需要刷新或重启；加载日志本身不能证明页面行为或动画观感已通过验收。本候选版未发布 npm。
 
 卸载命令：`pnpm dsh plugin --profile web remove dsh-smooth-stream`。
 
@@ -129,10 +129,11 @@ dsh plugin --profile web add /绝对路径/dsh-smooth-stream-unified
 
 | DSH 内核 | 本插件支持情况 |
 |---|---|
-| `0.2.3-alpha.2` | ✅ 适配当前 `ui-conversation` / `ui-chat` / `ui-renderer` 契约 |
+| `0.2.3-alpha.3` | ✅ 对应 `ui-conversation` / `ui-chat` / `ui-renderer` 契约，React 19 开发与测试环境 |
+| `0.2.3-alpha.2` | 使用 `0.11.0-rebuild.10`；本候选版要求 alpha.3 起 |
 | `0.1.x` | ❌ 此版本线现已结束支持；请使用 `0.1.x` 兼容发行版 |
 
-- ✅ = 兼容。当前适配以 DSH `0.2.3-alpha.2` 的官方 renderer 与设置插槽为基线；要求 Node.js `^24.22.3 || >=26.13.1`。
+- ✅ = 兼容。当前适配以 DSH `0.2.3-alpha.3` 的官方 renderer 与设置插槽为基线；要求 Node.js `^24.22.3 || >=26.13.1`。
 - 助手、工具和其他可见聊天卡片由同一个 SessionPlayback 队列控制；官方 renderer 仍拥有内容和交互。未接管的节点交回官方 renderer。
 - 思考摘要与展开正文共享播放时钟；关闭流式或没有播放上下文时直接走官方渲染。
 - Fast pipeline 是独立的可选优化，仅拦截 `animation-frame` publication；关闭插件或设置时保留官方行为。
