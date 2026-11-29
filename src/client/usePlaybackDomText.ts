@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react'
-import type { PlaybackSegment, SessionPlayback } from './sessionPlayback.ts'
+import type { PlaybackSegment, SessionPlayback, SourceChangeUnsubscribe } from './sessionPlayback.ts'
 
 export interface PlaybackDomTextOptions {
   playback: SessionPlayback
@@ -18,7 +18,11 @@ export interface PlaybackDomTextOptions {
 interface TextSource {
   id: string
   full: string
+  length: number
   baseline?: string
+  baselineText?: string
+  baselineSource?: string
+  baselineChars?: number
 }
 
 interface DomLedger {
@@ -34,10 +38,15 @@ interface TextBinding {
   completeBaseline: boolean
 }
 
+interface SiblingOrdinals {
+  readonly indices: WeakMap<Node, number>
+  next: number
+}
+
 interface ConsumedMutations {
   readonly needsScan: boolean
   readonly sourceNodes: readonly Text[]
-  readonly appendNodes: readonly { target: Element; node: Node }[]
+  readonly appendNodes: readonly { target: Element; node: Node; tail: boolean }[]
   readonly removedNodes: readonly { target: Element; node: Node }[]
   readonly scanRegions: readonly { target: Element; removedNodes: readonly Node[] }[]
 }
@@ -74,13 +83,54 @@ function getLedger(playback: SessionPlayback, owner: string): DomLedger {
   return ledger
 }
 
+function pointLength(text: string): number {
+  let length = 0
+  for (const _point of text) length++
+  return length
+}
+
+function textSource(id: string, full: string): TextSource {
+  return { id, full, length: pointLength(full) }
+}
+
 function baselineLength(source: TextSource): number | undefined {
   if (source.baseline === undefined) return undefined
-  const previous = [...source.baseline]
-  const current = [...source.full]
-  let length = 0
-  while (length < previous.length && previous[length] === current[length]) length++
-  return length
+  if (source.baselineText === source.baseline && source.baselineSource === source.full) return source.baselineChars
+  source.baselineText = source.baseline
+  source.baselineSource = source.full
+  if (source.baseline === source.full) source.baselineChars = source.length
+  else {
+    let offset = 0
+    let length = 0
+    while (offset < source.baseline.length && offset < source.full.length) {
+      const point = source.baseline.codePointAt(offset)!
+      if (point !== source.full.codePointAt(offset)) break
+      offset += point > 0xFFFF ? 2 : 1
+      length++
+    }
+    source.baselineChars = length
+  }
+  return source.baselineChars
+}
+
+/** Count only a new suffix; keep scalar metadata instead of duplicating the engine's glyph array. */
+function updateSource(source: TextSource, full: string): void {
+  if (source.full === full) return
+  const previous = source.full
+  const previousLength = source.length
+  const baseline = baselineLength(source)
+  const appended = full.startsWith(previous)
+  const last = previous.charCodeAt(previous.length - 1)
+  const next = full.charCodeAt(previous.length)
+  const joinedPair = appended && last >= 0xD800 && last <= 0xDBFF && next >= 0xDC00 && next <= 0xDFFF
+  source.length = appended
+    ? previousLength + pointLength(full.slice(previous.length)) - (joinedPair ? 1 : 0)
+    : pointLength(full)
+  source.full = full
+  // A mismatch before the suffix or an exhausted baseline cannot change on append.
+  // A newly completed surrogate pair does change the boundary glyph, so recompare it.
+  if (baseline !== undefined && appended && !joinedPair
+    && (baseline < previousLength || source.baseline!.length <= previous.length)) source.baselineSource = full
 }
 
 function hidden(element: Element): boolean {
@@ -236,24 +286,26 @@ function openedBody(node: Node): boolean {
     .some(control => control.getAttribute('aria-controls')?.split(/\s+/).includes(node.id))
 }
 
-function structuralPath(root: HTMLElement, node: Node): string | undefined {
+function structuralPath(root: HTMLElement, node: Node, ordinals: WeakMap<Node, SiblingOrdinals>): string | undefined {
   const parts: string[] = []
   let currentNode: Node = node
   while (currentNode !== root) {
     const parent: Node | null = currentNode.parentNode
     if (parent === null) return undefined
-    let ordinal = 0
-    let found = false
-    for (const child of parent.childNodes) {
-      if (child.nodeType !== Node.ELEMENT_NODE && child.nodeType !== Node.TEXT_NODE) continue
-      if (child === currentNode) {
-        parts.push(`${ordinal}:${child.nodeType === Node.TEXT_NODE ? 'text' : (child as Element).localName}`)
-        found = true
-        break
+    let index = ordinals.get(parent)
+    if (index === undefined) {
+      const indices = new WeakMap<Node, number>()
+      let next = 0
+      for (const child of parent.childNodes) {
+        if (child.nodeType !== Node.ELEMENT_NODE && child.nodeType !== Node.TEXT_NODE) continue
+        indices.set(child, next++)
       }
-      ordinal++
+      index = { indices, next }
+      ordinals.set(parent, index)
     }
-    if (!found) return undefined
+    const ordinal = index.indices.get(currentNode)
+    if (ordinal === undefined) return undefined
+    parts.push(`${ordinal}:${currentNode.nodeType === Node.TEXT_NODE ? 'text' : (currentNode as Element).localName}`)
     currentNode = parent
   }
   parts.push('root')
@@ -277,19 +329,37 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
   let pending: boolean | undefined
   let lastOrder = [...options().order]
   let observer: MutationObserver | undefined
-  let unsubscribeSources: (() => void) | undefined
+  let unsubscribeSources: SourceChangeUnsubscribe | undefined
   let sourceIds = new Set<string>()
+  const siblingOrdinals = new WeakMap<Node, SiblingOrdinals>()
+
+  const onSourceChanges = (changedIds: readonly string[]): void => {
+    if (stopped) return
+    processMutations(drain())
+    if (changedIds.length > 0) present(changedIds)
+  }
+
+  const ensureSourceSubscription = (): void => {
+    unsubscribeSources ??= playback.subscribeSourceChanges([], onSourceChanges)
+  }
 
   const updateSourceSubscription = (next: readonly PlaybackSegment[]): void => {
     const nextIds = new Set(next.map(segment => segment.id))
     if (nextIds.size === sourceIds.size && [...nextIds].every(id => sourceIds.has(id))) return
-    unsubscribeSources?.()
+    if (nextIds.size > 0) ensureSourceSubscription()
+    for (const id of sourceIds) if (!nextIds.has(id)) unsubscribeSources?.remove(id)
+    for (const id of nextIds) if (!sourceIds.has(id)) unsubscribeSources?.add(id)
     sourceIds = nextIds
-    unsubscribeSources = playback.subscribeSourceChanges(sourceIds, changedIds => {
-      if (stopped) return
-      processMutations(drain())
-      if (changedIds.length > 0) present(changedIds)
-    })
+  }
+
+  const appendSourceSubscriptions = (appended: readonly PlaybackSegment[]): void => {
+    if (appended.length === 0) return
+    ensureSourceSubscription()
+    for (const segment of appended) {
+      if (sourceIds.has(segment.id)) continue
+      sourceIds.add(segment.id)
+      unsubscribeSources?.add(segment.id)
+    }
   }
 
   const write = (node: Text, binding: TextBinding, value: string): boolean => {
@@ -340,7 +410,7 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
       return sameOrder(previous.order, order) ? previous : { ...previous, order }
     }
     const baseline = baselineLength(binding.source)
-    binding.completeBaseline = baseline === [...binding.source.full].length
+    binding.completeBaseline = baseline === binding.source.length
     return {
       id: binding.source.id,
       order,
@@ -393,7 +463,7 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
   const consume = (mutations: readonly MutationRecord[]): ConsumedMutations => {
     let needsScan = false
     const sourceNodes = new Set<Text>()
-    const appendNodes: { target: Element; node: Node }[] = []
+    const appendNodes: { target: Element; node: Node; tail: boolean }[] = []
     const removedNodes: { target: Element; node: Node }[] = []
     const scanRegions = new Map<Element, Set<Node>>()
     const addScanRegion = (target: Element, removedNodes: Iterable<Node> = []): void => {
@@ -422,7 +492,7 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
       } else {
         const binding = bindings.get(change.node)
         if (binding !== undefined) {
-          binding.source.full = change.after
+          updateSource(binding.source, change.after)
           sourceNodes.add(change.node)
         } else {
           // A character mutation from an unindexed node means the host changed
@@ -441,8 +511,19 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
         const target = mutation.target instanceof Element ? mutation.target : undefined
         if (target === undefined) needsScan = true
         else {
+          const tail = mutation.nextSibling === null && mutation.removedNodes.length === 0
+          const ordinals = siblingOrdinals.get(target)
+          if (!tail) siblingOrdinals.delete(target)
+          else if (ordinals !== undefined) {
+            for (const node of mutation.addedNodes) {
+              if (node.parentNode !== target) { siblingOrdinals.delete(target); break }
+              if ((node.nodeType === Node.ELEMENT_NODE || node.nodeType === Node.TEXT_NODE) && !ordinals.indices.has(node)) {
+                ordinals.indices.set(node, ordinals.next++)
+              }
+            }
+          }
           for (const node of mutation.addedNodes) {
-            appendNodes.push({ target, node })
+            appendNodes.push({ target, node, tail })
             if (openedBody(node)) snapshots.add(node)
           }
           for (const node of mutation.removedNodes) removedNodes.push({ target, node })
@@ -491,7 +572,7 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
       const index = segmentIndices.get(binding.source.id)
       if (index === undefined) continue
       if (underControl(node, root)) binding.source.baseline = binding.source.full
-      const length = [...binding.source.full].length
+      const length = binding.source.length
       const baseline = baselineLength(binding.source)
       binding.completeBaseline = baseline === length
       const previous = segments[index]
@@ -521,7 +602,7 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
     for (let element = node.parentElement; element !== null; element = element.parentElement) {
       if (element.matches(EXCLUDED) || hidden(element)) return { hiddenRoot: element, control, snapshot }
       control ||= element.matches(CONTROLS)
-      const path = structuralPath(root, element)
+      const path = structuralPath(root, element, siblingOrdinals)
       snapshot ||= snapshots.has(element) || (path !== undefined && ledger.hiddenPaths.has(path))
       if (element.localName === 'details' && !element.hasAttribute('open')) {
         const summary = element.querySelector(':scope > summary')
@@ -535,11 +616,13 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
   const updateAddedSubtrees = (
     appends: readonly { target: Element; node: Node }[],
     removals: readonly { target: Element; node: Node }[],
+    tailOnly = false,
   ): boolean => {
     if (appends.length === 0 && removals.length === 0) return true
     if (hiddenOutside(root)) return false
     const current = options()
-    const claimed = new Set([...bindings.values()].map(binding => binding.source.id))
+    const claimed = tailOnly ? new Set<string>() : new Set([...bindings.values()].map(binding => binding.source.id))
+    const isClaimed = (id: string): boolean => claimed.has(id) || (tailOnly && bindingsBySource.has(id))
     const addedNodes: Text[] = []
     const removedText = new Set<Text>()
     const removedIds = new Set<string>()
@@ -552,7 +635,7 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
         const binding = bindings.get(text)
         if (binding === undefined || root.contains(text)) return
         binding.visible = false
-        if (text.data !== binding.written) binding.source.full = text.data
+        if (text.data !== binding.written) updateSource(binding.source, text.data)
         write(text, binding, binding.source.full)
         bindings.delete(text)
         claimed.delete(binding.source.id)
@@ -571,21 +654,21 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
         if (binding === undefined && text.data.trim() === '') return
         if (binding === undefined) {
           let source = ledger.paths.get(path)
-          if (source === undefined || claimed.has(source.id)) {
+          if (source === undefined || isClaimed(source.id)) {
             const structuralId = `${owner}:text:${path}`
-            source = { id: claimed.has(structuralId) ? `${structuralId}:${++ledger.nextId}` : structuralId, full: text.data }
-          } else source.full = text.data
+            source = textSource(isClaimed(structuralId) ? `${structuralId}:${++ledger.nextId}` : structuralId, text.data)
+          } else updateSource(source, text.data)
           claimed.add(source.id)
           binding = {
             source, written: text.data, visible: true,
-            completeBaseline: baselineLength(source) === [...source.full].length,
+            completeBaseline: baselineLength(source) === source.length,
           }
           bindings.set(text, binding)
         } else if (text.data !== binding.written) {
-          binding.source.full = text.data
+          updateSource(binding.source, text.data)
           binding.written = text.data
         }
-        binding.completeBaseline = baselineLength(binding.source) === [...binding.source.full].length
+        binding.completeBaseline = baselineLength(binding.source) === binding.source.length
         binding.visible = true
         ledger.paths.set(path, binding.source)
         if (inheritedSnapshot || snapshots.has(text) || ledger.hiddenPaths.has(path) || inheritedControl || !current.animate || binding.source.full.trim() === '') {
@@ -625,7 +708,7 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
       if (!root.contains(append.node)) continue
       const context = contextOf(append.node)
       if (context.hiddenRoot !== undefined) return false
-      const nodePath = structuralPath(root, append.node)
+      const nodePath = structuralPath(root, append.node, siblingOrdinals)
       if (nodePath === undefined) return false
       collect(append.node, nodePath, context.control, context.snapshot || snapshots.has(append.node))
     }
@@ -633,6 +716,24 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
       for (const node of snapshots) if (node === append.node || append.node.contains(node)) snapshots.delete(node)
     }
     if (addedNodes.length === 0 && removedText.size === 0) return true
+
+    if (tailOnly) {
+      const appended: PlaybackSegment[] = []
+      for (const node of addedNodes) {
+        const binding = bindings.get(node)!
+        const index = ordered.length
+        const segment = segmentFor(node, index, current, true)
+        ordered.push(node)
+        segments.push(segment)
+        appended.push(segment)
+        segmentIndices.set(binding.source.id, index)
+        bindingsBySource.set(binding.source.id, new Set([node]))
+      }
+      appendSourceSubscriptions(appended)
+      if (appended.length > 0) playback.patch(owner, appended, [], current.animate)
+      present([...addedIds], adopted, true)
+      return true
+    }
 
     const nextOrdered = [...new Set([...ordered.filter(node => !removedText.has(node) || root.contains(node)), ...addedNodes])]
     nextOrdered.sort((left, right) => {
@@ -706,7 +807,7 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
       return
     }
     const scanRoot = partial ? scope : root
-    const scanPath = partial ? structuralPath(root, scope!) : 'root'
+    const scanPath = partial ? structuralPath(root, scope!, siblingOrdinals) : 'root'
     if (scanPath === undefined) {
       scan()
       return
@@ -782,19 +883,19 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
           let source = ledger.paths.get(childPath)
           if (source === undefined || claimed.has(source.id)) {
             const structuralId = `${owner}:text:${childPath}`
-            source = { id: claimed.has(structuralId) ? `${structuralId}:${++ledger.nextId}` : structuralId, full: node.data }
-          } else source.full = node.data
+            source = textSource(claimed.has(structuralId) ? `${structuralId}:${++ledger.nextId}` : structuralId, node.data)
+          } else updateSource(source, node.data)
           claimed.add(source.id)
           binding = {
             source, written: node.data, visible: true,
-            completeBaseline: baselineLength(source) === [...source.full].length,
+            completeBaseline: baselineLength(source) === source.length,
           }
           bindings.set(node, binding)
         } else if (node.data !== binding.written) {
-          binding.source.full = node.data
+          updateSource(binding.source, node.data)
           binding.written = node.data
         }
-        binding.completeBaseline = baselineLength(binding.source) === [...binding.source.full].length
+        binding.completeBaseline = baselineLength(binding.source) === binding.source.length
         ledger.paths.set(childPath, binding.source)
         binding.visible = true
         if (snapshot || snapshots.has(node) || ledger.hiddenPaths.has(childPath) || control || !current.animate || binding.source.full.trim() === '') {
@@ -803,7 +904,7 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
           write(node, binding, binding.source.full)
         }
         const baseline = baselineLength(binding.source)
-        binding.completeBaseline = baseline === [...binding.source.full].length
+        binding.completeBaseline = baseline === binding.source.length
         nextSegments.push({
           id: binding.source.id,
           order: [...current.order, nextOrdered.length],
@@ -829,7 +930,7 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
     for (const node of staleNodes) {
       const binding = bindings.get(node)
       if (binding === undefined || binding.visible) continue
-      if (node.data !== binding.written) binding.source.full = node.data
+      if (node.data !== binding.written) updateSource(binding.source, node.data)
       // Hidden text is native snapshot content; reopening it must not replay a
       // previously queued suffix, and it consumes no visible character budget.
       if (root.contains(node)) binding.source.baseline = binding.source.full
@@ -894,6 +995,29 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
 
   const processMutations = (result: ConsumedMutations): void => {
     if (stopped) return
+    // A pure append cannot renumber existing paths. Keep all old text, queue
+    // metadata and subscriptions untouched; complex edits retain the safe path below.
+    if (!result.needsScan && result.appendNodes.length > 0 && result.removedNodes.length === 0
+      && result.scanRegions.length === 0 && sameOrder(lastOrder, options().order)
+      && result.appendNodes.every(append => append.tail && append.node.parentNode === append.target && root.contains(append.node))) {
+      const added = new Set(result.appendNodes.map(append => append.node))
+      const appends = [...new Map(result.appendNodes.map(append => [append.node, append])).values()].filter(append => {
+        for (let parent = append.node.parentNode; parent !== null && parent !== root; parent = parent.parentNode) {
+          if (added.has(parent)) return false
+        }
+        return true
+      })
+      appends.sort((left, right) => left.node === right.node ? 0
+        : left.node.compareDocumentPosition(right.node) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)
+      const last = ordered.at(-1)
+      const follows = last === undefined || (appends[0] !== undefined
+        && (last.compareDocumentPosition(appends[0].node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)
+      if (follows) {
+        updateChangedSources(result.sourceNodes)
+        if (!updateAddedSubtrees(appends, [], true)) scan()
+        return
+      }
+    }
     // Move visibility markers before new nodes can occupy their former paths.
     if (result.appendNodes.length > 0 || result.removedNodes.length > 0) refreshPaths(true)
     if (result.needsScan) {

@@ -97,6 +97,158 @@ afterEach(async () => {
 })
 
 describe('usePlaybackDomText', () => {
+  it.each([40, 80, 160])('keeps %i successive tail leaves incremental beside 1000 history sources', async (count: number) => {
+    const playback = engine()
+    playback.upsert('history', Array.from({ length: 1000 }, (_, index) => ({
+      id: `history:${index}`, order: [0, index], text: 'history', sealed: true,
+    })), false)
+    const view = render(<Probe playback={playback}>{null}</Probe>)
+    await settle()
+    const root = view.getByTestId('card:visible')
+    const children = root.childNodes
+    let siblingVisits = 0
+    const originalIterator = NodeList.prototype[Symbol.iterator]
+    vi.spyOn(NodeList.prototype, Symbol.iterator).mockImplementation(function (this: NodeList) {
+      const iterator = originalIterator.call(this)
+      if (this === children) {
+        const next = iterator.next.bind(iterator)
+        iterator.next = (...args) => {
+          const result = next(...args)
+          if (!result.done) siblingVisits++
+          return result
+        }
+      }
+      return iterator
+    })
+    const compare = vi.spyOn(Node.prototype, 'compareDocumentPosition')
+    const rebuild = vi.spyOn(playback as unknown as { rebuildOrder(): void }, 'rebuildOrder')
+    const indices = (playback as unknown as { orderedIndices: Map<string, number> }).orderedIndices
+    const indexWrite = vi.spyOn(indices, 'set')
+    const subscribe = vi.spyOn(playback, 'subscribeSourceChanges')
+    for (let index = 0; index < count; index++) {
+      const leaf = document.createElement('span')
+      leaf.textContent = 'x'
+      act(() => root.appendChild(leaf))
+      await settle()
+    }
+    expect(rebuild).not.toHaveBeenCalled()
+    expect(indexWrite).toHaveBeenCalledTimes(count)
+    expect(subscribe).toHaveBeenCalledTimes(1)
+    expect(siblingVisits).toBeLessThanOrEqual(count * 2)
+    expect(compare.mock.calls.length).toBeLessThanOrEqual(count * 2)
+    expect(root.querySelectorAll('span')).toHaveLength(count)
+    await paint(count)
+    await paint(count)
+    expect(root.textContent).toBe('x'.repeat(count))
+  })
+
+  it('indexes one large tail batch once and preserves newly appended subtree order', async () => {
+    const playback = engine()
+    const view = render(<Probe playback={playback}><span>old</span></Probe>)
+    await settle()
+    const root = view.getByTestId('card:visible')
+    const first = root.firstChild
+    const compare = vi.spyOn(Node.prototype, 'compareDocumentPosition')
+    act(() => {
+      const fragment = document.createDocumentFragment()
+      for (let index = 0; index < 80; index++) {
+        const leaf = document.createElement('span')
+        leaf.textContent = String(index % 10)
+        fragment.appendChild(leaf)
+      }
+      root.appendChild(fragment)
+      const nested = document.createElement('section')
+      root.appendChild(nested)
+      nested.appendChild(document.createTextNode('tail'))
+    })
+    await settle()
+    expect(compare.mock.calls.length).toBeLessThan(400)
+    await paint(120)
+    await paint(120)
+    expect(root.firstChild).toBe(first)
+    expect(root.textContent).toBe(`old${Array.from({ length: 80 }, (_, index) => index % 10).join('')}tail`)
+  })
+
+  it('invalidates tail ordinals after prepend, move and removal before resuming append', async () => {
+    const playback = engine()
+    const view = render(<Probe playback={playback}><span>a</span><em>b</em></Probe>)
+    await settle()
+    const root = view.getByTestId('card:visible')
+    const upsert = vi.spyOn(playback, 'upsert')
+    const patch = vi.spyOn(playback, 'patch')
+    const tail = document.createElement('strong')
+    tail.textContent = 'c'
+    act(() => root.appendChild(tail))
+    await settle()
+    await paint(20)
+    const moved = root.querySelector('em')!
+    act(() => {
+      root.prepend(moved)
+      tail.remove()
+    })
+    await settle()
+    const addition = document.createElement('strong')
+    addition.textContent = 'd'
+    act(() => root.appendChild(addition))
+    await settle()
+    await paint(20)
+    expect(root.textContent).toBe('bad')
+    const updates = [...upsert.mock.calls, ...patch.mock.calls].flatMap(call => call[1] as readonly PlaybackSegment[])
+    expect(updates.some(segment => segment.text === 'd')).toBe(true)
+    const current = [...(playback as unknown as { active: Map<string, PlaybackSegment> }).active.values()]
+      .filter(segment => segment.id.startsWith('card:visible:text:'))
+    expect(new Set(current.map(segment => segment.id)).size).toBe(3)
+    expect(current.some(segment => segment.text === 'c')).toBe(false)
+  })
+
+  it('counts growing Unicode suffixes without repeatedly decoding their full native source', async () => {
+    const playback = engine()
+    const initial = 'initial😀'
+    const view = render(<Probe playback={playback} revealInitial={false}><span>{initial}</span></Probe>)
+    await settle()
+    const node = view.container.querySelector('span')!.firstChild as Text
+    const original = String.prototype[Symbol.iterator]
+    let fullDecodeUnits = 0
+    vi.spyOn(String.prototype, Symbol.iterator).mockImplementation(function (this: string) {
+      const value = String(this)
+      if (value.startsWith(initial) && value.length > initial.length) fullDecodeUnits += value.length
+      return original.call(this)
+    })
+    let full = initial
+    for (let index = 0; index < 80; index++) {
+      full += index % 2 === 0 ? '中' : '🚀'
+      act(() => { node.data = full })
+      await settle()
+    }
+    expect(fullDecodeUnits).toBe(0)
+    expect(node.data).toBe(initial)
+    await paint(120)
+    expect(node.data).toBe(full)
+  })
+
+  it('repairs a split surrogate at an adopted baseline and handles a later native rewrite', async () => {
+    const playback = engine()
+    const view = render(<Probe playback={playback} revealInitial={false}><span>seed</span></Probe>)
+    await settle()
+    const node = view.container.querySelector('span')!.firstChild as Text
+    act(() => { node.data = 'seed\uD83D' })
+    await settle()
+    expect(node.data).toBe('seed')
+    act(() => { node.data = 'seed😀中' })
+    await settle()
+    await paint()
+    expect(node.data).toBe('seed😀')
+    await paint()
+    expect(node.data).toBe('seed😀中')
+    act(() => { node.data = '替换🚀' })
+    await settle()
+    expect(node.data).toBe('替换🚀')
+    act(() => { node.data = '替换🚀后续' })
+    await settle()
+    await paint(20)
+    expect(node.data).toBe('替换🚀后续')
+  })
+
   it('registers Unicode Text segments before releasing atomic entry and keeps successors in the shared queue', async () => {
     const playback = engine()
     playback.upsert('atomic', [{ id: 'atomic', order: [1, 0], text: '', sealed: true, awaitPresentation: true }], true)

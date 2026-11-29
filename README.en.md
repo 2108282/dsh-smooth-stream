@@ -1,6 +1,6 @@
 # dsh-smooth-stream
 
-> **Main rebuild candidate 0.11.0-rebuild.9**: Routes playback changes to the affected cards and text sources, and shares ancestor style observation to reduce persistent main-thread work after tool cards appear. Preserves disclosure, visibility, and subsequent-output updates, with lifecycle notification fixes. See the [rebuild.9 notes](docs/changes-0.11.0-rebuild.9.md). Real WebView frame rates and input latency after foreground restoration remain unverified.
+> **Main rebuild candidate 0.11.0-rebuild.10**: Incrementally indexes appended card text, source subscriptions, and playback queue entries; counts only new Unicode suffixes instead of repeatedly decoding the full source. Retains safe fallback paths for prepends, moves, disclosures, and visibility changes. See the [rebuild.10 notes](docs/changes-0.11.0-rebuild.10.md). Android WebView background-dismiss latency still requires device validation after installation.
 
 > **Transform jumpy AI outputs into a calm, teleprompter-smooth reading experience.**  
 > Physics-based stream rendering and zero-reflow viewport tracking for the DeepSeek Harness (`dsh`) Web UI.
@@ -106,7 +106,7 @@ Verified by local browser-level audit suites:
 
 ### Installation
 
-**`0.11.0-rebuild.9` has not been published to npm.** Source and prebuilt `lib` files are included in the Git commit, with a matching `.tgz` archive produced separately. Installing by npm package name or using an older `dist` download URL will not install this candidate.
+**`0.11.0-rebuild.10` has not been published to npm.** Source and prebuilt `lib` files are included in the Git commit, with a matching `.tgz` archive produced separately. Installing by npm package name or using an older `dist` download URL will not install this candidate.
 
 Use the absolute path of the built local plugin directory in DSH's **Plugins → Add plugin** flow. Alternatively, use the existing CLI from your DeepSeek Harness checkout:
 

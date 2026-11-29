@@ -31,7 +31,15 @@ export type PlaybackChangeListener = (ids: readonly string[]) => void
 
 interface SourceSubscription {
   readonly listener: PlaybackChangeListener
+  readonly ids: Set<string>
   active: boolean
+}
+
+/** Callable cleanup with incremental membership updates for append-only DOM sources. */
+export interface SourceChangeUnsubscribe {
+  (): void
+  add(id: string): void
+  remove(id: string): void
 }
 
 export interface SessionPlaybackOptions extends PlaybackConfiguration {
@@ -113,6 +121,10 @@ export class SessionPlayback {
   private maxLagChars = DEFAULT_MAX_LAG_CHARS
   private tuning: StreamDebugTuning = { ...DEFAULT_STREAM_DEBUG_TUNING }
   private readonly owners = new Map<string, Map<string, PlaybackSegment>>()
+  /** Reverse membership uses owner registration order, not source insertion order. */
+  private readonly sourceOwners = new Map<string, Set<string>>()
+  private readonly ownerOrdinals = new Map<string, number>()
+  private nextOwnerOrdinal = 0
   private readonly states = new Map<string, SegmentState>()
   private readonly active = new Map<string, PlaybackSegment>()
   private readonly activeOwners = new Map<string, string>()
@@ -160,24 +172,30 @@ export class SessionPlayback {
   }
 
   /** Route dirty IDs directly to their owners, including equal-prefix host edits. */
-  readonly subscribeSourceChanges = (ids: Iterable<string>, listener: PlaybackChangeListener): (() => void) => {
-    if (this.disposed) return () => {}
-    const keys = new Set(ids)
-    const subscription: SourceSubscription = { listener, active: true }
-    for (const id of keys) {
+  readonly subscribeSourceChanges = (ids: Iterable<string>, listener: PlaybackChangeListener): SourceChangeUnsubscribe => {
+    const subscription: SourceSubscription = { listener, ids: new Set(), active: true }
+    const remove = (id: string): void => {
+      if (!subscription.active || !subscription.ids.delete(id)) return
+      const listeners = this.sourceListeners.get(id)
+      listeners?.delete(subscription)
+      if (listeners?.size === 0) this.sourceListeners.delete(id)
+    }
+    const add = (id: string): void => {
+      if (this.disposed || !subscription.active || subscription.ids.has(id)) return
+      subscription.ids.add(id)
       let listeners = this.sourceListeners.get(id)
       if (listeners === undefined) this.sourceListeners.set(id, listeners = new Set())
       listeners.add(subscription)
     }
-    return () => {
+    const unsubscribe = (() => {
       if (!subscription.active) return
+      for (const id of [...subscription.ids]) remove(id)
       subscription.active = false
-      for (const id of keys) {
-        const listeners = this.sourceListeners.get(id)
-        listeners?.delete(subscription)
-        if (listeners?.size === 0) this.sourceListeners.delete(id)
-      }
-    }
+    }) as SourceChangeUnsubscribe
+    unsubscribe.add = add
+    unsubscribe.remove = remove
+    for (const id of ids) add(id)
+    return unsubscribe
   }
 
   readonly getRevision = (): number => this.revision
@@ -229,6 +247,9 @@ export class SessionPlayback {
         const old = previous.get(id)
         return old === undefined || !sameOrder(old.order, segment.order)
       })
+    if (previous === undefined) this.ownerOrdinals.set(owner, ++this.nextOwnerOrdinal)
+    for (const id of previous?.keys() ?? []) if (!next.has(id)) this.removeSourceOwner(id, owner)
+    for (const id of next.keys()) this.addSourceOwner(id, owner)
     this.owners.set(owner, next)
     if (structureChanged) {
       this.rebuildActive()
@@ -293,12 +314,19 @@ export class SessionPlayback {
   patch(owner: string, upserts: readonly PlaybackSegment[], removals: readonly string[], animate: boolean): void {
     if (this.disposed) return
     let owned = this.owners.get(owner)
-    if (owned === undefined) this.owners.set(owner, owned = new Map())
+    if (owned === undefined) {
+      this.owners.set(owner, owned = new Map())
+      this.ownerOrdinals.set(owner, ++this.nextOwnerOrdinal)
+    }
     const touched = new Set<string>(removals)
     for (const source of upserts) touched.add(source.id)
     if (touched.size === 0) return
-    for (const id of removals) owned.delete(id)
+    for (const id of removals) {
+      owned.delete(id)
+      this.removeSourceOwner(id, owner)
+    }
     for (const source of upserts) {
+      this.addSourceOwner(source.id, owner)
       owned.set(source.id, {
         id: source.id,
         order: [...source.order],
@@ -314,19 +342,22 @@ export class SessionPlayback {
     const reopened = new Set<string>()
     let activeChanged = false
     let orderChanged = false
+    const inserted: PlaybackSegment[] = []
+    const removed: string[] = []
     for (const id of touched) {
       let nextOwner: string | undefined
       let nextSegment: PlaybackSegment | undefined
-      for (const [candidate, segments] of this.owners) {
-        const segment = segments.get(id)
-        if (segment !== undefined) {
+      for (const candidate of this.sourceOwners.get(id) ?? []) {
+        const segment = this.owners.get(candidate)?.get(id)
+        if (segment !== undefined && (nextOwner === undefined
+          || this.ownerOrdinals.get(candidate)! > this.ownerOrdinals.get(nextOwner)!)) {
           nextOwner = candidate
           nextSegment = segment
         }
       }
       const previousOwner = this.activeOwners.get(id)
       const previousSegment = this.active.get(id)
-      if (previousSegment !== undefined && !sameOrder(previousSegment.order, nextSegment?.order ?? [])) {
+      if (previousSegment !== undefined && nextSegment !== undefined && !sameOrder(previousSegment.order, nextSegment.order)) {
         orderChanged = true
       }
       if (nextOwner === undefined || nextSegment === undefined) {
@@ -335,11 +366,15 @@ export class SessionPlayback {
           this.activeOwners.delete(id)
           this.dirtyDisplays.add(id)
           activeChanged = true
+          removed.push(id)
         }
         continue
       }
       if (previousOwner !== nextOwner || previousSegment === undefined) activeChanged = true
-      if (previousSegment === undefined) this.dirtyDisplays.add(id)
+      if (previousSegment === undefined) {
+        this.dirtyDisplays.add(id)
+        inserted.push(nextSegment)
+      }
       this.activeOwners.set(id, nextOwner)
       this.active.set(id, nextSegment)
       const previous = this.states.get(id)
@@ -354,7 +389,11 @@ export class SessionPlayback {
       if (stateChanged || previousSegment === undefined || previousOwner !== nextOwner) this.rewindHead(id)
     }
     if (activeChanged) this.ledgerNeedsTrim = true
-    if (activeChanged || orderChanged) this.rebuildOrder()
+    if (orderChanged) this.rebuildOrder()
+    else {
+      for (const id of removed) this.removeOrdered(id)
+      for (const segment of inserted) this.insertOrdered(segment)
+    }
     this.rehideSuccessors(reopened)
     if (!this.enabled) this.adoptAll()
     else this.queuePump()
@@ -371,7 +410,12 @@ export class SessionPlayback {
   }
 
   remove(owner: string): void {
-    if (this.disposed || !this.owners.delete(owner)) return
+    if (this.disposed) return
+    const owned = this.owners.get(owner)
+    if (owned === undefined) return
+    for (const id of owned.keys()) this.removeSourceOwner(id, owner)
+    this.owners.delete(owner)
+    this.ownerOrdinals.delete(owner)
     this.rebuildActive()
     this.queuePump()
     this.trimLedger()
@@ -442,6 +486,8 @@ export class SessionPlayback {
     this.cancelPendingFrame()
     this.resetClock()
     this.owners.clear()
+    this.sourceOwners.clear()
+    this.ownerOrdinals.clear()
     this.active.clear()
     this.activeOwners.clear()
     this.ordered = []
@@ -600,12 +646,13 @@ export class SessionPlayback {
 
   private rehideSuccessors(reopened: ReadonlySet<string>): void {
     if (reopened.size === 0) return
-    const index = this.ordered.findIndex(segment => {
-      if (!reopened.has(segment.id)) return false
-      const state = this.states.get(segment.id)
-      return state !== undefined && !this.isComplete(state)
-    })
-    if (index === -1) return
+    let index = this.ordered.length
+    for (const id of reopened) {
+      const position = this.orderedIndices.get(id)
+      const state = this.states.get(id)
+      if (position !== undefined && state !== undefined && !this.isComplete(state)) index = Math.min(index, position)
+    }
+    if (index === this.ordered.length) return
     for (const segment of this.ordered.slice(index + 1)) {
       const state = this.states.get(segment.id)!
       // A reasoning summary and its body share one source cursor. The preview
@@ -620,6 +667,44 @@ export class SessionPlayback {
       state.displayText = ''
       this.dirtyDisplays.add(segment.id)
     }
+  }
+
+  private addSourceOwner(id: string, owner: string): void {
+    let owners = this.sourceOwners.get(id)
+    if (owners === undefined) this.sourceOwners.set(id, owners = new Set())
+    owners.add(owner)
+  }
+
+  private removeSourceOwner(id: string, owner: string): void {
+    const owners = this.sourceOwners.get(id)
+    owners?.delete(owner)
+    if (owners?.size === 0) this.sourceOwners.delete(id)
+  }
+
+  /** Tail insertion touches one index; interior edits update only their shifted suffix. */
+  private insertOrdered(segment: PlaybackSegment): void {
+    let low = 0
+    let high = this.ordered.length
+    const compare = (other: PlaybackSegment): number =>
+      compareOrder(other.order, segment.order) || other.id.localeCompare(segment.id)
+    if (high > 0 && compare(this.ordered[high - 1]!) < 0) low = high
+    while (low < high) {
+      const middle = (low + high) >>> 1
+      if (compare(this.ordered[middle]!) < 0) low = middle + 1
+      else high = middle
+    }
+    this.ordered.splice(low, 0, segment)
+    for (let index = low; index < this.ordered.length; index++) this.orderedIndices.set(this.ordered[index]!.id, index)
+    this.headIndex = Math.min(this.headIndex, low)
+  }
+
+  private removeOrdered(id: string): void {
+    const position = this.orderedIndices.get(id)
+    if (position === undefined) return
+    this.ordered.splice(position, 1)
+    this.orderedIndices.delete(id)
+    for (let index = position; index < this.ordered.length; index++) this.orderedIndices.set(this.ordered[index]!.id, index)
+    this.headIndex = Math.min(this.headIndex, position)
   }
 
   private rebuildActive(): void {
@@ -870,7 +955,9 @@ export class SessionPlayback {
       }
       for (const [subscription, ids] of routed) {
         if (this.disposed) return
-        if (subscription.active) subscription.listener(ids)
+        if (!subscription.active) continue
+        const currentIds = ids.filter(id => subscription.ids.has(id))
+        if (currentIds.length > 0) subscription.listener(currentIds)
       }
       for (const listener of [...this.changeListeners]) listener(dirty)
     })
@@ -882,7 +969,7 @@ export class SessionPlayback {
     // Text updates touch active states only, so neither the inactive candidates
     // nor their LRU order changes until membership changes or a state is added.
     // Avoid rescanning a large all-active history on every streaming delta.
-    if (this.states.size <= LEDGER_LIMIT) return
+    if (this.states.size <= LEDGER_LIMIT || this.states.size === this.active.size) return
     const active = new Set(this.active.keys())
     const candidates = [...this.states.entries()]
       .filter(([id]) => !active.has(id))
