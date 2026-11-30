@@ -1,6 +1,6 @@
 # dsh-smooth-stream
 
-> **Main rebuild candidate 0.11.0-rebuild.13**: Builds on rebuild.12 by keeping append-only text inside a card incremental even when a fixed footer/button follows it; Pure QuickChat now uses the Android lifecycle for foreground/background notifications. See the [rebuild.13 notes](docs/changes-0.11.0-rebuild.13.md). Persistent severe stutter after background recovery remains unverified on the device and is not claimed fixed.
+> **Main rebuild candidate 0.11.0-rebuild.14**: Static conversation history now bypasses stream playback registration and queue work; playback toggles reuse and freeze the session baseline instead of rescanning the full event history. See the [rebuild.14 notes](docs/changes-0.11.0-rebuild.14.md). Real WebView/device load time has not been measured, so this does not claim to fix all on-device stutter.
 
 > **Transform jumpy AI outputs into a calm, teleprompter-smooth reading experience.**  
 > Physics-based stream rendering and zero-reflow viewport tracking for the DeepSeek Harness (`dsh`) Web UI.
@@ -106,7 +106,7 @@ Verified by local browser-level audit suites:
 
 ### Installation
 
-**`0.11.0-rebuild.13` has not been published to npm.** Local builds produce prebuilt `lib` files and a matching `.tgz` archive. Installing by npm package name or using an older `dist` download URL will not install this candidate.
+**`0.11.0-rebuild.14` has not been published to npm.** Local builds produce prebuilt `lib` files and a matching `.tgz` archive. Installing by npm package name or using an older `dist` download URL will not install this candidate.
 
 Use the absolute path of the built local plugin directory in DSH's **Plugins → Add plugin** flow. Alternatively, use the existing CLI from your DeepSeek Harness checkout:
 

@@ -60,6 +60,36 @@ function blockIds(scope: PlaybackScope, node: SourceNode): string[] {
   return scope.blocks(node).map(block => segmentId(node.key, block.key))
 }
 
+interface PlaybackAdmission { ids: string[]; liveIds: string[] }
+function playbackAdmission(scope: PlaybackScope, node: SourceNode | undefined, groupPart?: string): PlaybackAdmission {
+  if (node === undefined) return { ids: [], liveIds: [] }
+  const reason = terminalReason(node)
+  const interrupted = (node.kind === 'assistant-step' && node.data.status === 'interrupted')
+    || reason === 'error' || reason === 'aborted' || reason === 'interrupted'
+  if (node.kind !== 'assistant-step') {
+    const id = segmentId(node.key, -1)
+    return { ids: [id], liveIds: !interrupted && scope.baseline.isLiveSeq(node.anchorSeq) ? [id] : [] }
+  }
+
+  const identities = scope.blocks(node)
+  const ids: string[] = []
+  const liveIds: string[] = []
+  let earlierLive = false
+  for (const [index, block] of node.data.blocks.entries()) {
+    if (block.kind === 'tool-call') continue
+    if (groupPart === 'reasoning' && block.kind !== 'reasoning') continue
+    if (groupPart === 'response' && block.kind === 'reasoning') continue
+    const identity = identities[index]!
+    const id = segmentId(node.key, identity.key)
+    ids.push(id)
+    const live = !interrupted && scope.baseline.isAnimatedBlock({ turn: node.data.turn, step: node.data.step,
+      attemptId: identity.attemptId, blockIndex: identity.wireIndex, blockSeq: identity.seq })
+    if (live || (earlierLive && block.kind !== 'text' && block.kind !== 'reasoning')) liveIds.push(id)
+    earlierLive ||= live
+  }
+  return { ids, liveIds }
+}
+
 /** One playback clock belongs to the injected Flow, never to a node renderer. */
 export class PlaybackScope {
   readonly revealScale = { current: 1 }
@@ -231,16 +261,21 @@ export class PlaybackScope {
     const previous = this.sources.get(owner)
     if (previous?.animate === animate && previous.segments.length === segments.length
       && segments.every((segment, index) => sameSource(segment, previous.segments[index]!))) return
-    const ids = segments.map(segment => segment.id)
+    // Only entries created during this session belong in the reveal ledger.
+    // Settled history stays in the native renderer and never needs a code-point
+    // array, queue index, or a delayed admission pass.
+    const playable = animate ? segments.filter(segment => segment.live) : []
+    const ids = playable.map(segment => segment.id)
     const membershipChanged = previous === undefined || ids.length !== previous.ids.length
       || ids.some((id, index) => id !== previous.ids[index])
     this.sources.set(owner, { segments, animate, ids: membershipChanged ? ids : previous.ids })
-    const animated = new Set(segments.filter(segment => segment.live && !interrupted).map(segment => segment.id))
+    const animated = new Set(playable.map(segment => segment.id))
     this.setAnimations(owner, animated)
     if (animated.size > 0) this.animatedOwners.add(sourceKey)
     else this.animatedOwners.delete(sourceKey)
     // Provenance, not running status or a renderer's mount time, admits new playback.
-    this.playback.upsert(owner, segments, animated.size > 0)
+    if (animated.size > 0) this.playback.upsert(owner, playable, true)
+    else if (previous?.animate === true) this.playback.remove(owner)
     if (membershipChanged) for (const listener of [...(this.sourceListeners.get(owner) ?? [])]) listener()
   }
   readonly subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
@@ -333,8 +368,6 @@ function PlaybackNodeSource({ flow, scope, nodeKey, groupPart, order, groupKey, 
   flow: ChatFlowSlotProps; scope: PlaybackScope; nodeKey: string; groupPart?: string | undefined
   order: readonly number[]; groupKey?: string | undefined; managedKinds: ReadonlySet<string>
 }) {
-  // Atomic card contents belong to the native renderer/DOM bridge. Its queue
-  // placeholder only changes with identity, ordering or interruption metadata.
   const selected = useRef<SourceNode | undefined>(undefined)
   const selectSource = useCallback((value: ChatConversationViewNode | undefined) => {
     const next = value as SourceNode | undefined
@@ -343,6 +376,26 @@ function PlaybackNodeSource({ flow, scope, nodeKey, groupPart, order, groupKey, 
   }, [])
   const node = flow.useChatNode(nodeKey, selectSource)
   const owner = identity(nodeKey, groupPart)
+  const admission = playbackAdmission(scope, node, groupPart)
+  useLayoutEffect(() => groupKey === undefined ? undefined
+    : scope.setFlag(`unmanaged:${groupKey}`, owner, node !== undefined && !managedKinds.has(node.kind)),
+  [scope, groupKey, owner, node?.kind, managedKinds])
+  // Static history is already rendered by the official row. Keep only the
+  // small tool-boundary registry for tool cards; all other static rows bypass
+  // registration and the playback ledger entirely.
+  if (!scope.active || node === undefined || (admission.liveIds.length === 0 && node.kind !== 'tool-call')) return null
+  return createElement(RegisteredPlaybackNodeSource, {
+    scope, nodeKey, groupPart, order, groupKey, managedKinds, node, liveIds: admission.liveIds,
+  })
+}
+
+function RegisteredPlaybackNodeSource({ scope, nodeKey, groupPart, order, groupKey, managedKinds, node, liveIds }: {
+  scope: PlaybackScope; nodeKey: string; groupPart?: string | undefined
+  order: readonly number[]; groupKey?: string | undefined; managedKinds: ReadonlySet<string>; node: SourceNode
+  liveIds: readonly string[]
+}) {
+  const owner = identity(nodeKey, groupPart)
+  const live = useMemo(() => new Set(liveIds), [liveIds])
   const ids = node?.kind === 'assistant-step' ? blockIds(scope, node) : EMPTY_SOURCE_IDS
   const toolControl = node?.kind === 'assistant-step' && !scope.preferences.keepStreamOnToolCall
     ? scope.toolControl(node) : undefined
@@ -376,6 +429,7 @@ function PlaybackNodeSource({ flow, scope, nodeKey, groupPart, order, groupKey, 
       const baseline = scope.baseline.readBlock({ turn: node.data.turn, step: node.data.step,
         attemptId: blockIdentity.attemptId, blockIndex: blockIdentity.wireIndex, blockSeq: blockIdentity.seq }, text)
       const id = ids[index]!
+      const segmentLive = baseline.animate || live.has(id)
       const generation = JSON.stringify([blockIdentity.generation, baseline.generation])
       const suppressed = hidden || (!scope.preferences.keepStreamOnToolCall
         && blockIdentity.seq <= toolBoundary && toolBoundary !== Infinity)
@@ -383,29 +437,27 @@ function PlaybackNodeSource({ flow, scope, nodeKey, groupPart, order, groupKey, 
       const reasoningRunning = reasoning && node.data.status === 'running' && index === node.data.blocks.length - 1
       const collapsed = reasoning && scope.reasoningCollapsed(id)
       const body: SourceSegment = { id, order: [blockIdentity.seq, ...order, index, 1],
-        generation, live: baseline.animate,
-        ...(!baseline.animate || baseline.initialText !== '' ? { baselineChars: Array.from(baseline.initialText).length } : {}),
+        generation, live: segmentLive,
+        ...(baseline.animate && baseline.initialText !== '' ? { baselineChars: Array.from(baseline.initialText).length } : {}),
         text, sealed: sealed[index] === true,
         hidden: suppressed || (reasoning && (collapsed || scope.flag(`reasoning-hidden:${owner}`))) }
       if (!reasoning) return [body]
       const summary = reasoningSummary(text, reasoningRunning)
       const initial = reasoningSummary(baseline.initialText, reasoningRunning)
-      const baselineChars = !baseline.animate ? Array.from(summary.text).length
-        : initial.paragraph === summary.paragraph ? Array.from(initial.text).length : 0
+      const baselineChars = segmentLive && baseline.animate
+        ? initial.paragraph === summary.paragraph ? Array.from(initial.text).length : 0
+        : undefined
       return [{ id: summaryId(id), order: [blockIdentity.seq, ...order, index, 0],
-        generation: JSON.stringify([generation, summary.paragraph]), live: baseline.animate,
-        ...(baselineChars > 0 || !baseline.animate ? { baselineChars } : {}),
+        generation: JSON.stringify([generation, summary.paragraph]), live: segmentLive,
+        ...(baselineChars !== undefined && baselineChars > 0 ? { baselineChars } : {}),
         text: summary.text, sealed: true,
         hidden: suppressed || (reasoning && ((scope.hasDisclosureState(id) && !collapsed) || scope.flag(`reasoning-hidden:${owner}`))) }, body]
     })
   }, [node, owner, shape, controlRevision, hidden, groupPart, managedKinds, scope,
-    scope.preferences.thinkAutoExpand, scope.preferences.keepStreamOnToolCall, scope.baselineRevision])
+    scope.preferences.thinkAutoExpand, scope.preferences.keepStreamOnToolCall, scope.baselineRevision, live])
   // A Suspense hide detaches layout effects without unmounting this source or
   // rerunning its passive registration. Keep both on the same lifetime.
   useEffect(() => scope.retain(owner), [scope, owner])
-  useLayoutEffect(() => groupKey === undefined ? undefined
-    : scope.setFlag(`unmanaged:${groupKey}`, owner, node !== undefined && !managedKinds.has(node.kind)),
-  [scope, groupKey, owner, node?.kind, managedKinds])
   useEffect(() => { scope.register(owner, segments, node) }, [scope, owner, segments, node])
   return null
 }
@@ -422,11 +474,12 @@ function PlaybackGroupSource({ flow, scope, groupKey, order, managedKinds }: {
 }
 
 /** Original Hooks own disclosures and search/focus; observe only the refs they hand us. */
-function useVisibilityHook(original: ChatFlowSlotProps['useGroupAction'], scope: PlaybackScope): ChatFlowSlotProps['useGroupAction'] {
+function useVisibilityHook(original: ChatFlowSlotProps['useGroupAction'], scope: PlaybackScope, active: boolean): ChatFlowSlotProps['useGroupAction'] {
   return useMemo(() => function usePlaybackVisibility(hidden, reveal) {
     const ref = original(hidden, reveal)
     const token = useId()
     useLayoutEffect(() => {
+      if (!active) return
       const element = ref.current
       if (element === null) return
       const group = element.hasAttribute('data-chat-group-key') ? element
@@ -437,34 +490,18 @@ function useVisibilityHook(original: ChatFlowSlotProps['useGroupAction'], scope:
         const owner = identity(seat.dataset.chatNodeKey, seat.dataset.chatGroupPart)
         return scope.setFlag(`${element === seat ? 'hidden' : 'reasoning-hidden'}:${owner}`, token, hidden)
       }
-    }, [hidden, ref, token])
+    }, [active, hidden, ref, token])
     return ref
-  }, [original, scope])
+  }, [original, scope, active])
 }
 
 export function SessionPlaybackFlow({ Inner, props, settings, managedNodeKinds, preset = 'balanced' }: {
   Inner: ComponentType<ChatFlowSlotProps>; props: ChatFlowSlotProps; settings: SettingsSource; managedNodeKinds: ReadonlySet<string>
   preset?: StreamSmoothingPreset
 }) {
-  // A replaced builder is a synchronized window of the same session, not a
-  // new playback owner. Session switches alone create a new presentation ledger.
-  const builder = props.useChat(snapshot => snapshot.nodes)
-  return createElement(SessionPlaybackFlowScope, { key: String(props.sessionId), Inner, props, settings, managedNodeKinds, builder, preset })
-}
-
-function SessionPlaybackFlowScope({ Inner, props, settings, managedNodeKinds, builder, preset }: {
-  Inner: ComponentType<ChatFlowSlotProps>; props: ChatFlowSlotProps; settings: SettingsSource
-  managedNodeKinds: ReadonlySet<string>; builder: unknown; preset: StreamSmoothingPreset
-}) {
   const preferences = useSyncExternalStore(settings.subscribe, settings.getSnapshot, settings.getSnapshot)
-  const runtimeTuning = useSyncExternalStore(debugRuntime.subscribe, debugRuntime.activeTuning, debugRuntime.activeTuning)
-  const tuning = debugRuntime.getSnapshot().available ? runtimeTuning
-    : preferences.debugTuningEnabled ? preferences.debugTuning : DEFAULT_STREAM_DEBUG_TUNING
-  const baseline = useMemo(() => createEntryBaseline(String(props.sessionId)), [])
-  const scope = useMemo(() => new PlaybackScope(baseline), [baseline])
-  scope.baselineRevision = useSyncExternalStore(baseline.subscribe, baseline.getSnapshot, baseline.getSnapshot)
-  scope.preferences = preferences
-  const lifetime = useRef(0)
+  const takeover = useCallback(() => settings.takeoverEnabled?.() ?? true, [settings])
+  const ready = useSyncExternalStore(settings.subscribe, takeover, takeover)
   const [reduced, setReduced] = useState(() => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches)
   useEffect(() => {
     if (typeof matchMedia !== 'function') return
@@ -473,16 +510,44 @@ function SessionPlaybackFlowScope({ Inner, props, settings, managedNodeKinds, bu
     query.addEventListener('change', update)
     return () => query.removeEventListener('change', update)
   }, [])
-  const takeover = useCallback(() => settings.takeoverEnabled?.() ?? true, [settings])
-  const ready = useSyncExternalStore(settings.subscribe, takeover, takeover)
   const active = ready && preferences.enabled && preferences.motionPreference !== 'force-reduced'
     && !(preferences.motionPreference === 'auto' && reduced)
+  return createElement(ActiveSessionPlaybackFlow, { Inner, props, settings, managedNodeKinds, preset, active })
+}
+
+function ActiveSessionPlaybackFlow({ Inner, props, settings, managedNodeKinds, preset, active }: {
+  Inner: ComponentType<ChatFlowSlotProps>; props: ChatFlowSlotProps; settings: SettingsSource; managedNodeKinds: ReadonlySet<string>
+  preset: StreamSmoothingPreset; active: boolean
+}) {
+  // A replaced builder is a synchronized window of the same session, not a
+  // new playback owner. Session switches alone create a new presentation ledger.
+  const builder = props.useChat(snapshot => snapshot.nodes)
+  return createElement(SessionPlaybackFlowScope, { key: String(props.sessionId), Inner, props, settings,
+    managedNodeKinds, builder, preset, active })
+}
+
+function SessionPlaybackFlowScope({ Inner, props, settings, managedNodeKinds, builder, preset, active }: {
+  Inner: ComponentType<ChatFlowSlotProps>; props: ChatFlowSlotProps; settings: SettingsSource
+  managedNodeKinds: ReadonlySet<string>; builder: unknown; preset: StreamSmoothingPreset; active: boolean
+}) {
+  const preferences = useSyncExternalStore(settings.subscribe, settings.getSnapshot, settings.getSnapshot)
+  const runtimeTuning = useSyncExternalStore(debugRuntime.subscribe, debugRuntime.activeTuning, debugRuntime.activeTuning)
+  const tuning = debugRuntime.getSnapshot().available ? runtimeTuning
+    : preferences.debugTuningEnabled ? preferences.debugTuning : DEFAULT_STREAM_DEBUG_TUNING
+  // The event baseline is session-scoped. Active transitions freeze provenance
+  // in place rather than rebuilding it from the whole loaded event window.
+  const baseline = useMemo(() => createEntryBaseline(String(props.sessionId)), [])
+  const scope = useMemo(() => new PlaybackScope(baseline), [baseline])
+  scope.baselineRevision = useSyncExternalStore(baseline.subscribe, baseline.getSnapshot, baseline.getSnapshot)
+  scope.preferences = preferences
   scope.active = active
+  const lifetime = useRef(0)
   useLayoutEffect(() => {
+    baseline.setPlaybackActive(active)
     scope.speedCps = PRESET_CONFIG[preset].defaultCps * tuning.revealScale
     scope.playback.configure({ charsPerSecond: PRESET_CONFIG[preset].defaultCps, tuning })
     scope.playback.setEnabled(active)
-  }, [scope, active, preset, tuning])
+  }, [scope, baseline, active, preset, tuning])
   // Suspense hiding cleans up layout effects but retains this scope. Only a
   // passive lifetime cleanup may dispose it; the generation guards StrictMode.
   useEffect(() => {
@@ -493,27 +558,31 @@ function SessionPlaybackFlowScope({ Inner, props, settings, managedNodeKinds, bu
       })
     }
   }, [scope, baseline])
-  const useGroupAction = useVisibilityHook(props.useGroupAction, scope)
+  const useGroupAction = useVisibilityHook(props.useGroupAction, scope, active)
   const useChatGroup = useMemo(() => function usePlaybackGroup(key: Parameters<ChatFlowSlotProps['useChatGroup']>[0], selector?: (value: unknown) => unknown) {
     const group = props.useChatGroup(key, value => value)
     usePlaybackControls(scope, [`unmanaged:${key}`])
     const admitted = useRef({ key, entered: false })
     if (admitted.current.key !== key) admitted.current = { key, entered: false }
     const subscription = useRef<(() => void) | undefined>(undefined)
-    const read = useCallback(() => admitted.current.entered || group?.members.length === 0 || scope.flag(`unmanaged:${key}`) || (group?.members.some(member => {
+    const read = useCallback(() => !active || admitted.current.entered || group?.members.length === 0 || scope.flag(`unmanaged:${key}`) || (group?.members.some(member => {
       const node = builder === undefined ? undefined : (builder as { get(key: string): SourceNode | undefined }).get(member.key)
       if (node === undefined) return false
       if (!managedNodeKinds.has(node.kind)) return true
-      const ids = blockIds(scope, node)
-      return node.kind === 'assistant-step'
-        ? node.data.blocks.some((block, index) => (member.groupPart === 'reasoning' ? block.kind === 'reasoning'
-          : member.groupPart === 'response' ? block.kind !== 'reasoning' : true)
-          && (scope.playback.read(ids[index]!).entered || (block.kind === 'reasoning'
-             && scope.playback.read(summaryId(ids[index]!)).entered)))
-        : scope.playback.read(segmentId(member.key, -1)).entered
-    }) ?? false), [scope, group, builder, managedNodeKinds, key])
+      const admission = playbackAdmission(scope, node, member.groupPart)
+      if (admission.ids.length === 0) return false
+      // Static members were historically entered on their first queue insert.
+      // They are native now, so admit them without manufacturing queue state.
+      if (admission.liveIds.length < admission.ids.length) return true
+      const allIds = node.kind === 'assistant-step' ? blockIds(scope, node) : EMPTY_SOURCE_IDS
+      const reasoningIds = node.kind === 'assistant-step'
+        ? new Set(node.data.blocks.flatMap((block, index) => block.kind === 'reasoning' ? [allIds[index]!] : []))
+        : new Set<string>()
+      return admission.liveIds.some(id => scope.playback.read(id).entered
+        || (reasoningIds.has(id) && scope.playback.read(summaryId(id)).entered))
+    }) ?? false), [active, scope, group, builder, managedNodeKinds, key])
     const subscribe = useCallback((listener: () => void) => {
-      if (admitted.current.entered) return () => {}
+      if (!active || admitted.current.entered) return () => {}
       const owners = group?.members.map(member => identity(member.key, member.groupPart)) ?? []
       let offSources: (() => void) | undefined
       const notify = () => { if (!admitted.current.entered) listener() }
@@ -532,18 +601,18 @@ function SessionPlaybackFlowScope({ Inner, props, settings, managedNodeKinds, bu
       }
       subscription.current = off
       return off
-    }, [scope, group, key])
+    }, [active, scope, group, key])
     const entered = useSyncExternalStore(subscribe, read, read)
-    admitted.current.entered ||= entered
-    useLayoutEffect(() => { if (entered) subscription.current?.() }, [entered])
+    if (active) admitted.current.entered ||= entered
+    useLayoutEffect(() => { if (active && entered) subscription.current?.() }, [active, entered])
     const visible = !active || admitted.current.entered ? group : undefined
     return selector ? selector(visible) : visible
   }, [props.useChatGroup, scope, active, builder, managedNodeKinds])
-  const sources = props.entries.map((entry, index) => entry.kind === 'node'
+  const sources = active ? props.entries.map((entry, index) => entry.kind === 'node'
     ? createElement(PlaybackNodeSource, { key: identity(entry.key, entry.groupPart), flow: props, scope,
       nodeKey: entry.key, groupPart: entry.groupPart, order: [index, 0], managedKinds: managedNodeKinds })
     : createElement(PlaybackGroupSource, { key: `group:${entry.key}`, flow: props, scope,
-      groupKey: entry.key, order: [index], managedKinds: managedNodeKinds }))
+      groupKey: entry.key, order: [index], managedKinds: managedNodeKinds })) : []
   const context = useMemo(() => ({ scope, active }), [scope, active])
   return createElement(PlaybackContext.Provider, { value: context }, ...sources,
     createElement(Inner, { ...props, key: 'official-flow', useGroupAction, useChatGroup: useChatGroup as ChatFlowSlotProps['useChatGroup'] }))
@@ -551,7 +620,24 @@ function SessionPlaybackFlowScope({ Inner, props, settings, managedNodeKinds, bu
 
 /** Wrap the shipped renderer, changing only its displayed data. No second Chat UI. */
 export function SessionPlaybackNode({ Inner, owner }: { Inner: ComponentType<any>; owner: NodeProps }): ReactNode {
-  const { scope, active } = useContext(PlaybackContext)!
+  const context = useContext(PlaybackContext)
+  const node = owner.node as NonNullable<SourceNode> | undefined
+  if (context === null || node === undefined) return createElement(Inner, owner)
+  if (node.kind === 'assistant-step') {
+    const admission = context.active ? playbackAdmission(context.scope, node, owner.groupPart) : { ids: [], liveIds: [] }
+    const ownerKey = identity(node.key, owner.groupPart)
+    return createElement(SessionPlaybackAssistant, { Inner: Inner as ComponentType<AssistantProps>,
+      owner: owner as unknown as AssistantProps, scope: context.scope, ownerKey, liveIds: admission.liveIds })
+  }
+  if (!context.active) return createElement(Inner, owner)
+  const admission = playbackAdmission(context.scope, node, owner.groupPart)
+  if (admission.liveIds.length === 0) return createElement(Inner, owner)
+  return createElement(SessionPlaybackLiveNode, { Inner, owner, scope: context.scope, admission })
+}
+
+function SessionPlaybackLiveNode({ Inner, owner, scope, admission }: {
+  Inner: ComponentType<any>; owner: NodeProps; scope: PlaybackScope; admission: PlaybackAdmission
+}) {
   const node = owner.node as NonNullable<SourceNode> | undefined
   const sourceKey = String(node?.key)
   const ownerKey = identity(sourceKey, owner.groupPart)
@@ -574,14 +660,12 @@ export function SessionPlaybackNode({ Inner, owner }: { Inner: ComponentType<any
   const subscribe = useCallback((listener: () => void) =>
     scope.playback.subscribeSourceChanges(ids, listener), [scope, ids])
   useSyncExternalStore(subscribe, read, read)
-  usePlaybackControls(scope, node?.kind === 'assistant-step'
-    ? blockIds(scope, node).flatMap(id => [`disclosure-known:${id}`, `expanded:${id}`]) : EMPTY_SOURCE_IDS)
-  if (!active) return createElement(Inner, owner)
   if (node?.kind !== 'assistant-step') {
     return scope.playback.read(segmentId(sourceKey, -1)).entered
       ? createElement(SessionPlaybackAtomic, { Inner, owner, scope, sourceKey }) : null
   }
-  return createElement(SessionPlaybackAssistant, { Inner, owner: owner as unknown as AssistantProps, scope, ownerKey })
+  return createElement(SessionPlaybackAssistant, { Inner: Inner as ComponentType<AssistantProps>,
+    owner: owner as unknown as AssistantProps, scope, ownerKey, liveIds: admission.liveIds })
 }
 
 /** Native cards retain their elements; visible text shares the session clock. */
@@ -646,8 +730,8 @@ function ReasoningBodyRegistration({ scope, keys, children }: { scope: PlaybackS
   return createElement(Fragment, null, children)
 }
 
-function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey }: {
-  Inner: ComponentType<AssistantProps>; owner: AssistantProps; scope: PlaybackScope; ownerKey: string
+function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
+  Inner: ComponentType<AssistantProps>; owner: AssistantProps; scope: PlaybackScope; ownerKey: string; liveIds: readonly string[]
 }): ReactNode {
   const { node } = owner
   const root = useRef<HTMLDivElement>(null)
@@ -655,11 +739,34 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey }: {
   speed.current = scope.speedCps
   const revealed = useRef(0)
   const ids = blockIds(scope, node)
+  const identities = scope.blocks(node)
+  const live = useMemo(() => new Set(liveIds), [liveIds])
+  const playbackIds = useMemo(() => node.data.blocks.flatMap((block, index) => {
+    const id = ids[index]!
+    if (!live.has(id) || block.kind === 'tool-call') return []
+    return block.kind === 'reasoning' ? [summaryId(id), id] : [id]
+  }), [node.data.blocks, ids, live])
+  const previous = useRef<readonly PlaybackDisplay[]>([])
+  const read = useCallback(() => {
+    const next = playbackIds.map(id => scope.playback.read(id))
+    if (next.length !== previous.current.length || next.some((value, index) => value !== previous.current[index])) previous.current = next
+    return previous.current
+  }, [scope, playbackIds])
+  const subscribe = useCallback((listener: () => void) =>
+    scope.playback.subscribeSourceChanges(playbackIds, listener), [scope, playbackIds])
+  useSyncExternalStore(subscribe, read, read)
+  const isStatic = !scope.active || liveIds.length === 0
+  const disclosureControls = isStatic ? EMPTY_SOURCE_IDS : node.data.blocks.flatMap((block, index) => {
+    if (block.kind !== 'reasoning') return []
+    const id = ids[index]!
+    return [`disclosure-known:${id}`, `expanded:${id}`]
+  })
+  usePlaybackControls(scope, disclosureControls)
   const disclosed = useRef(new Map<string, string>())
   const mountedReasoning = useRef<readonly string[]>([])
   const officialDisclosure = owner.useDisclosure
-  const reasoningPending = node.data.blocks.some((block, index) => block.kind === 'reasoning'
-    && scope.isAnimated(ids[index]!) && scope.playback.read(ids[index]!).pending)
+  const reasoningPending = !isStatic && node.data.blocks.some((block, index) => block.kind === 'reasoning'
+    && live.has(ids[index]!) && scope.isAnimated(ids[index]!) && scope.playback.read(ids[index]!).pending)
   const useDisclosure = useMemo(() => function usePlaybackDisclosure() {
     const disclosure = officialDisclosure()
     const token = useId()
@@ -692,46 +799,62 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey }: {
       toggle: () => { manual.current = true; autoOpened.current = false; disclosure.toggle() },
     }
   }, [officialDisclosure, ownerKey, scope, reasoningPending])
-  const projected: AssistantBlock[] = []
+  const projected: AssistantBlock[] = isStatic ? [...node.data.blocks] : []
   let pending = false
-  let entered = false
-  for (const [index, block] of node.data.blocks.entries()) {
+  let entered = isStatic
+  if (!isStatic) for (const [index, block] of node.data.blocks.entries()) {
     const relevant = owner.groupPart === 'reasoning' ? block.kind === 'reasoning'
       : owner.groupPart === 'response' ? block.kind !== 'reasoning' : true
     if (!relevant || block.kind === 'tool-call') { projected.push(block); continue }
     const id = ids[index]!
-    const display = scope.playback.read(id)
-    const summary = block.kind === 'reasoning' ? scope.playback.read(summaryId(id)) : undefined
-    if (display.entered || summary?.entered === true) scope.admit(id)
-    const admitted = scope.hasAdmitted(id) || display.entered || summary?.entered === true
-    pending ||= scope.isAnimated(id) && display.pending
-    pending ||= summary !== undefined && scope.isAnimated(summaryId(id)) && summary.pending
+    const isLive = live.has(id)
+    const display = isLive ? scope.playback.read(id) : undefined
+    if (block.kind !== 'text' && block.kind !== 'reasoning') {
+      if (!isLive || display?.entered) {
+        if (isLive) scope.admit(id)
+        entered ||= !isLive || display?.entered === true
+        projected.push(block)
+      } else projected.push({ kind: 'text', text: '' })
+      continue
+    }
+    const baseline = scope.baseline.readBlock({ turn: node.data.turn, step: node.data.step,
+      attemptId: identities[index]!.attemptId, blockIndex: identities[index]!.wireIndex, blockSeq: identities[index]!.seq }, block.text)
+    const visibleDisplay = display?.entered || !baseline.animate
+      ? display ?? { text: block.text, entered: true, pending: false } as PlaybackDisplay
+      : { text: baseline.initialText, entered: baseline.initialText !== '', pending: display?.pending ?? false } as PlaybackDisplay
+    const summary = block.kind === 'reasoning' ? isLive ? scope.playback.read(summaryId(id))
+      : { text: reasoningSummary(block.text, node.data.status === 'running' && index === node.data.blocks.length - 1).text,
+        entered: true, pending: false } as PlaybackDisplay : undefined
+    if (visibleDisplay.entered || summary?.entered === true) scope.admit(id)
+    const admitted = scope.hasAdmitted(id) || visibleDisplay.entered || summary?.entered === true
+    pending ||= isLive && scope.isAnimated(id) && visibleDisplay.pending
+    pending ||= isLive && summary !== undefined && scope.isAnimated(summaryId(id)) && summary.pending
     entered ||= admitted
     const collapsed = block.kind === 'reasoning' && (!scope.hasDisclosureState(id) || scope.reasoningCollapsed(id))
     const summaryText = block.kind === 'reasoning'
       ? reasoningPreviewProjection(summary?.text ?? '', block.text) : ''
-    const text = block.kind !== 'reasoning' ? display.text
+    const text = block.kind !== 'reasoning' ? visibleDisplay.text
       : collapsed ? summaryText
-        : display.text !== '' ? display.text
+        : visibleDisplay.text !== '' ? visibleDisplay.text
           : admitted ? `<signature>${id}</signature>\u200B` : ''
     projected.push(!admitted ? { kind: 'text', text: '' }
       : block.kind === 'text' || block.kind === 'reasoning' ? { ...block, text } : block)
   }
-  mountedReasoning.current = projected.flatMap((block, index) => block.kind === 'reasoning' && block.text.trim() !== ''
+  mountedReasoning.current = isStatic ? [] : projected.flatMap((block, index) => block.kind === 'reasoning' && block.text.trim() !== ''
     && (owner.groupPart === undefined || owner.groupPart === 'reasoning') ? [ids[index]!] : [])
-  const displayedLength = projected.reduce((sum, block) => sum + (block.kind === 'text' || block.kind === 'reasoning' ? block.text.length : 0), 0)
+  const displayedLength = isStatic ? 0 : projected.reduce((sum, block) => sum + (block.kind === 'text' || block.kind === 'reasoning' ? block.text.length : 0), 0)
   useLayoutEffect(() => {
     revealed.current = displayedLength
     if (pending) notifyFollowCommit(root.current)
   }, [displayedLength, pending])
   const renderSlot = useMemo(() => {
-    if (owner.renderSlot === undefined) return undefined
+    if (isStatic || owner.renderSlot === undefined) return undefined
     const render = owner.renderSlot
     const raw = new Map<string, { original: string; indices: number[]; bodyText: string } | undefined>()
     for (const [index, block] of projected.entries()) {
       const original = node.data.blocks[index]
       if (block.kind !== 'reasoning' || original?.kind !== 'reasoning') continue
-      const bodyText = scope.playback.read(ids[index]!).text
+      const bodyText = live.has(ids[index]!) ? scope.playback.read(ids[index]!).text : original.text
       const previous = raw.get(block.text)
       if (!raw.has(block.text)) {
         raw.set(block.text, { original: original.text, indices: [index], bodyText })
@@ -755,7 +878,10 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey }: {
       }
       return (render as Function)(name, props, ...args)
     }) as AssistantProps['renderSlot']
-  }, [owner.renderSlot, node.data.blocks, projected, ownerKey, scope])
+  }, [isStatic, owner.renderSlot, node.data.blocks, projected, ownerKey, scope, live])
+  if (isStatic) return createElement(FollowHost, { active: false, speedCpsRef: speed, revealedCharsRef: revealed,
+    revealScaleRef: scope.revealScale, hostRef: root, controlScroll: scope.preferences.controlScroll, predictive: false,
+    children: createElement(Inner, { ...owner, useDisclosure }) })
   if (!entered) return null
   return createElement(FollowHost, { active: pending, speedCpsRef: speed, revealedCharsRef: revealed,
     revealScaleRef: scope.revealScale,

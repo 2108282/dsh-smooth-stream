@@ -88,6 +88,38 @@ describe('session entry baseline', () => {
     expect(baseline.readBlock(source(), rendered).initialText).toBe('old😀')
   })
 
+  it('freezes observed and disabled-period content in place without rescanning history', () => {
+    const { baseline, events, publish } = fixture('open', [chunk(1, 'block-start'), chunk(2, 'text-delta', 'old')])
+    publish('append', [chunk(3, 'text-delta', '+live')])
+    expect(baseline.readBlock(source(), 'old+live')).toMatchObject({ initialText: 'old', animate: true })
+
+    const snapshot = vi.spyOn(events, 'getSnapshot')
+    snapshot.mockClear()
+    baseline.setPlaybackActive(false)
+    expect(snapshot).not.toHaveBeenCalled()
+    expect(baseline.readBlock(source(), 'old+live')).toMatchObject({ initialText: 'old+live', animate: false })
+    expect(baseline.isLiveSeq(3)).toBe(false)
+
+    publish('append', [chunk(4, 'text-delta', '+while-disabled')])
+    expect(baseline.readBlock(source(), 'old+live+while-disabled'))
+      .toMatchObject({ initialText: 'old+live+while-disabled', animate: false })
+
+    baseline.setPlaybackActive(true)
+    expect(baseline.readBlock(source(), 'old+live+while-disabled'))
+      .toMatchObject({ initialText: 'old+live+while-disabled', animate: false })
+    publish('append', [chunk(5, 'text-delta', '+new-live')])
+    expect(baseline.readBlock(source(), 'old+live+while-disabled+new-live'))
+      .toMatchObject({ initialText: 'old+live+while-disabled', animate: true })
+  })
+
+  it('checks live provenance without materializing the historical text prefix', () => {
+    const { baseline, publish } = fixture('open', [chunk(1, 'block-start'), chunk(2, 'text-delta', 'old')])
+    expect(baseline.isAnimatedBlock(source())).toBe(false)
+    publish('append', [chunk(3, 'text-delta', '+live')])
+    expect(baseline.isAnimatedBlock(source())).toBe(true)
+    expect(baseline.readBlock(source(), 'old+live')).toMatchObject({ initialText: 'old', animate: true })
+  })
+
   it.each(['text', 'reasoning'])('ingests continuing live %s deltas without publishing unchanged entry baselines', (kind: string) => {
     const delta = `${kind}-delta`
     const { baseline, publish } = fixture('open', [chunk(1, 'block-start', '', 0, 'attempt-a', kind), chunk(2, delta, 'old')])

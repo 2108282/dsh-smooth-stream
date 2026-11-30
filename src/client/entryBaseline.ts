@@ -50,6 +50,10 @@ export interface EntryBlockBaseline {
 }
 export interface EntryBaseline {
   readBlock(source: EntryBlockSource, text: string): EntryBlockBaseline
+  /** Test stream provenance without copying a potentially large text prefix. */
+  isAnimatedBlock(source: EntryBlockSource): boolean
+  /** Freeze everything already observed without rereading the session event window. */
+  setPlaybackActive(active: boolean): void
   /** Recover the exact wire identity after the official assembler retires an attempt. */
   settledBlock(turn: number, step: number, seq: number, index: number, kind: string): EntryBlockSource | undefined
   /** Exact event seq; callers using synthetic Chat seq offsets must remove those offsets. */
@@ -183,6 +187,7 @@ class Baseline implements EntryBaseline {
   private revision = 0
   private sourceRevision: number | undefined
   private ready = false
+  private playbackActive = true
   private disposed = false
   private readonly blocks = new Map<string, BlockLength>()
   private readonly liveSeqs = new Set<number>()
@@ -263,7 +268,7 @@ class Baseline implements EntryBaseline {
       // An older page must not reset the live tail or its queued prefix.
       this.consume(window.change.entries ?? [], false, true)
     } else if (window.change.kind === 'append') {
-      presentationChanged = this.consume(window.change.entries ?? [], this.ready)
+      presentationChanged = this.consume(window.change.entries ?? [], this.ready && this.playbackActive)
     } else if (window.change.kind === 'settle-assistant') {
       this.settle(window.change.attemptId, window.change.entry)
     }
@@ -365,6 +370,35 @@ class Baseline implements EntryBaseline {
       animate,
       generation: JSON.stringify([this.epoch, key, source.blockSeq]),
     }
+  }
+
+  isAnimatedBlock(source: EntryBlockSource): boolean {
+    this.refresh()
+    const key = source.attemptId === undefined || source.blockIndex === undefined ? undefined
+      : blockKey(source.turn, source.step, source.attemptId, source.blockIndex)
+    const block = key === undefined ? undefined : this.blocks.get(key)
+    const known = block !== undefined && source.blockSeq === block.seq
+    const durable = source.blockSeq !== undefined && this.liveMessages.has(source.blockSeq)
+    return (known && block.live) || durable
+  }
+
+  setPlaybackActive(active: boolean): void {
+    if (this.disposed || this.playbackActive === active) return
+    this.playbackActive = active
+    if (!active) {
+      // The session baseline belongs to the session, not to the animation
+      // toggle. Adopt the current known lengths in place so re-enabling never
+      // replays output captured while disabled and never rescans event history.
+      for (const block of this.blocks.values()) {
+        block.live = false
+        block.baseline = block.length
+      }
+      this.liveSeqs.clear()
+      this.liveMessages.clear()
+      this.settlements.clear()
+    }
+    this.epoch = ++nextEpoch
+    this.publish()
   }
 
   isLiveSeq(seq: number): boolean {

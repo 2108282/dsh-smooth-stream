@@ -244,15 +244,21 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
         ? prior.location.step.data.get(STREAM_ORDER_DATA_KEY) as StreamOrderData | undefined : undefined
       const assistantNode = node as AssistantOwner['node']
       for (const [dense, block] of assistantNode.data.blocks.entries()) {
-        if (block.kind !== 'text' && block.kind !== 'reasoning') continue
+        if (block.kind === 'tool-call') continue
         const index = order.blockIndices[dense]!
         const seq = order.blockSeqs.get(index)!
         const oldDense = oldOrder?.attemptId === order.attemptId ? oldOrder.blockIndices.indexOf(index) ?? -1 : -1
         const oldBlock = prior?.kind === 'assistant-step' && oldDense >= 0
           ? (prior as AssistantOwner['node']).data.blocks[oldDense] : undefined
-        const oldText = oldBlock?.kind === block.kind ? oldBlock.text : undefined
         const data = { turn: node.location.step.turn, step: node.location.step.step, attemptId: order.attemptId }
         const chunk = (part: unknown, offset: number) => emit('assistant/live-chunk', seq + offset, { ...data, chunk: part })
+        if (block.kind !== 'text' && block.kind !== 'reasoning') {
+          if (oldBlock?.kind === block.kind && JSON.stringify(oldBlock) === JSON.stringify(block)) continue
+          chunk({ type: 'block-start', index, blockType: block.kind }, 0)
+          chunk({ type: 'block-end', index, block: { type: block.kind } }, 0.0002)
+          continue
+        }
+        const oldText = oldBlock?.kind === block.kind ? oldBlock.text : undefined
         if (oldText === undefined || !block.text.startsWith(oldText)) {
           chunk({ type: 'block-start', index, blockType: block.kind }, 0)
           chunk({ type: block.kind === 'text' ? 'text-delta' : 'reasoning-delta', index, text: block.text }, 0.0001)
@@ -284,6 +290,7 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
   const seenNodes: ProbeOwner[] = []
   const seenFlows: ChatFlowSlotProps[] = []
   const mounts: string[] = []
+  let currentPlayback: PlaybackScope | undefined
   const child = createElement('small', { 'data-testid': 'official-child' }, 'official child')
   const slot = vi.fn((name: string, props: Record<string, unknown>) => name === 'conversation.chat.reasoning.body'
     ? renderText(String(props.text ?? ''), Boolean(props.running)) : null)
@@ -330,12 +337,23 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
       ...node.data.blocks.map((block, index) => {
         if (props.groupPart === 'reasoning' && block.kind !== 'reasoning') return null
         if (props.groupPart === 'response' && block.kind === 'reasoning') return null
-        return block.kind === 'reasoning' && block.text.trim() !== ''
-          ? createElement(ReasoningProbe, { key: index, props, text: block.text, index })
-          : block.kind === 'text' ? createElement('div', { key: index, 'data-block': index }, renderText(block.text, node.data.status === 'running')) : null
+        if (block.kind === 'reasoning' && block.text.trim() !== '') {
+          return createElement(ReasoningProbe, { key: index, props, text: block.text, index })
+        }
+        if (block.kind === 'text') return createElement('div', { key: index, 'data-block': index }, renderText(block.text, node.data.status === 'running'))
+        if (block.kind === 'image') return createElement('img', { key: index, 'data-block': index, alt: `image ${index}` })
+        if (block.kind === 'other') return createElement('pre', { key: index, 'data-other': index }, JSON.stringify(block.block))
+        return null
       }), options.children === false ? null : props.children)
   }
-  const WrappedNode = (props: ProbeOwner) => createElement(SessionPlaybackNode, { Inner: NodeInner, owner: props as never })
+  const WrappedNode = (props: ProbeOwner) => {
+    const enabled = useSyncExternalStore(settings.subscribe, () => preferences.getSnapshot().enabled, () => preferences.getSnapshot().enabled)
+    const takeover = useSyncExternalStore(settings.subscribe, () => ready.getSnapshot(), () => ready.getSnapshot())
+    const playback = useSessionPlayback()
+    return !enabled || !takeover || playback === null
+      ? createElement(NodeInner, props)
+      : createElement(SessionPlaybackNode, { Inner: NodeInner, owner: props as never })
+  }
   let NodeRenderer: ComponentType<ProbeOwner> = WrappedNode
   function Seat({ flow, nodeKey, groupPart }: { flow: ChatFlowSlotProps; nodeKey: string; groupPart?: string | undefined }) {
     const node = flow.useChatNode(nodeKey, value => value)
@@ -347,24 +365,32 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
     } as unknown as ProbeOwner)
   }
   function GroupSeat({ flow, groupKey }: { flow: ChatFlowSlotProps; groupKey: string }) {
+    const [expanded, setExpanded] = useState(true)
     const group = flow.useChatGroup(groupKey as never, value => value)
     return group === undefined ? null : createElement('section', { 'data-group': groupKey },
-      createElement('header', null, groupKey),
-      ...group.members.map(member => createElement(Seat, { key: `${member.key}:${member.groupPart ?? ''}`, flow, nodeKey: member.key, groupPart: member.groupPart })))
+      createElement('button', { 'data-group-toggle': groupKey, 'aria-expanded': expanded,
+        onClick: () => setExpanded(value => !value) }, groupKey),
+      ... (expanded ? group.members.map(member => createElement(Seat, {
+        key: `${member.key}:${member.groupPart ?? ''}`, flow, nodeKey: member.key, groupPart: member.groupPart,
+      })) : []))
   }
   function GroupSelectorSeat({ flow, groupKey }: { flow: ChatFlowSlotProps; groupKey: string }) {
     // Match the shipped ChatGroupSeat's separate selectors on the same group.
+    const [expanded, setExpanded] = useState(true)
     const members = flow.useChatGroup(groupKey as never, group => group?.members)
     const turn = flow.useChatGroup(groupKey as never, group => group?.data.turn)
     const closed = flow.useChatGroup(groupKey as never, group => group?.data.closed)
     return members === undefined ? null : createElement('section', {
       'data-group': groupKey, 'data-group-turn': turn, 'data-group-closed': String(closed),
-    }, ...members.map(member => createElement(Seat, {
+    }, createElement('button', { 'data-group-toggle': groupKey, 'aria-expanded': expanded,
+      onClick: () => setExpanded(value => !value) }, groupKey),
+    ...(expanded ? members.map(member => createElement(Seat, {
       key: `${member.key}:${member.groupPart ?? ''}`, flow, nodeKey: member.key, groupPart: member.groupPart,
-    })))
+    })) : []))
   }
   const FlowInner = (flow: ChatFlowSlotProps) => {
     seenFlows.push(flow)
+    currentPlayback = useSessionPlayback() ?? undefined
     return createElement('main', null, ...flow.entries.map(item => item.kind === 'node'
       ? createElement(Seat, { key: `${item.key}:${item.groupPart ?? ''}`, flow, nodeKey: item.key, groupPart: item.groupPart })
       : createElement(options.groupSelectors ? GroupSelectorSeat : GroupSeat, { key: item.key, flow, groupKey: item.key })))
@@ -385,6 +411,7 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
   }
   return {
     tree, props, preferences, ready, seenNodes, seenFlows, mounts, slot, t, extras, FlowInner, NodeInner, sessions, lookup,
+    playback: () => currentPlayback,
     replaceBuilder() {
       builder = { get: lookup }
       chat.nodes = builder
@@ -457,6 +484,95 @@ describe('session playback injected into the official flow and keyed renderers',
     await paint(2)
     expect(view.container.querySelectorAll('aside[data-node]')).toHaveLength(120)
     expect(observe).not.toHaveBeenCalled()
+  })
+
+  it('renders loaded history natively without playback registrations or queue entries', () => {
+    const f = fixture()
+    const history = Array.from({ length: 160 }, (_, index) => assistant(`assistant:${index + 1}`,
+      `long cached answer ${index} `.repeat(40), { closed: true }))
+    f.set(history, history.map(node => entry(node.key)), 'replace')
+    const register = vi.spyOn(PlaybackScope.prototype, 'register')
+    const upsert = vi.spyOn(SessionPlayback.prototype, 'upsert')
+    const view = render(f.tree())
+    expect(view.container.querySelectorAll('article[data-node]')).toHaveLength(history.length)
+    expect(text(view.container, 'assistant:1')).toBe(`long cached answer 0 `.repeat(40))
+    expect(register).not.toHaveBeenCalled()
+    expect(upsert).not.toHaveBeenCalled()
+  })
+
+  it.each(['image', 'other'] as const)('keeps live %s blocks behind the unsealed text that precedes them', async (kind: 'image' | 'other') => {
+    const f = fixture()
+    const view = render(f.tree())
+    const answer = 'ordered text must finish first '.repeat(8)
+    const extra: AssistantBlock = kind === 'image'
+      ? { kind: 'image', attachment: {} as never }
+      : { kind: 'other', block: { type: 'future-block', value: 1 } }
+    const makeNode = (sealedText: boolean) => assistant('assistant:1', '', { status: 'running',
+      blocks: [{ kind: 'text', text: answer }, extra], sealed: [sealedText, true] })
+    await act(async () => { f.set([makeNode(false)]); view.rerender(f.tree()) })
+    await until(() => text(view.container, 'assistant:1')?.length === answer.length)
+    expect(kind === 'image'
+      ? row(view.container, 'assistant:1')?.querySelector('img[data-block="1"]')
+      : row(view.container, 'assistant:1')?.querySelector('pre[data-other="1"]')).toBeNull()
+    await act(async () => { f.set([makeNode(true)]); view.rerender(f.tree()) })
+    await until(() => kind === 'image'
+      ? row(view.container, 'assistant:1')?.querySelector('img[data-block="1"]') !== null
+      : row(view.container, 'assistant:1')?.querySelector('pre[data-other="1"]') !== null)
+  })
+
+  it.each(['expanded', 'collapsed'] as const)('retains a manually %s reasoning disclosure when a history row starts streaming', async (state: 'expanded' | 'collapsed') => {
+    const f = fixture({ expanded: true })
+    const view = render(f.tree())
+    const key = 'assistant:1'
+    const original = 'historical reasoning paragraph stays attached'
+    const makeNode = (textValue: string) => assistant(key, '', { status: 'running',
+      blocks: [{ kind: 'reasoning', text: textValue }], sealed: [false] })
+    await act(async () => { f.set([makeNode(original)], [entry(key)], 'replace'); view.rerender(f.tree()) })
+    const toggle = view.getByRole('button', { name: `toggle ${key}` })
+    if (state === 'collapsed') fireEvent.click(toggle)
+    else { fireEvent.click(toggle); fireEvent.click(toggle) }
+    const article = row(view.container, key)!
+    expect(article.querySelector('[data-block="0"]')?.hasAttribute('hidden')).toBe(state === 'collapsed')
+    const continued = `${original} additional reasoning from the same assistant`
+    await act(async () => { f.set([makeNode(continued)]); view.rerender(f.tree()) })
+    expect(row(view.container, key)).toBe(article)
+    expect(view.getByRole('button', { name: `toggle ${key}` })).toBe(toggle)
+    expect(article.querySelector('[data-block="0"]')?.hasAttribute('hidden')).toBe(state === 'collapsed')
+  })
+
+  it('preserves the process-group disclosure state when smoothing is disabled and re-enabled', async () => {
+    const f = fixture({ groupSelectors: true })
+    const member = assistant('assistant:1', 'cached group member', { closed: true })
+    f.group('process:1', [member.key])
+    f.set([member], [{ kind: 'group', key: 'process:1' } as Entry], 'replace')
+    const view = render(f.tree())
+    const baseline = f.playback()!.baseline
+    const toggle = view.container.querySelector<HTMLButtonElement>('[data-group-toggle="process:1"]')!
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(row(view.container, member.key)).toBeNull()
+    await act(async () => { f.preferences.set({ ...f.preferences.getSnapshot(), enabled: false }) })
+    expect(f.playback()!.baseline).toBe(baseline)
+    expect(view.container.querySelector('[data-group-toggle="process:1"]')).toBe(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    await act(async () => { f.preferences.set({ ...f.preferences.getSnapshot(), enabled: true }) })
+    expect(f.playback()!.baseline).toBe(baseline)
+    expect(view.container.querySelector('[data-group-toggle="process:1"]')).toBe(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('keeps native Flow mounted and skips playback sources while the feature is disabled', () => {
+    const f = fixture({ settings: { enabled: false } })
+    const history = Array.from({ length: 60 }, (_, index) => assistant(`assistant:${index + 1}`,
+      `native answer ${index}`, { closed: true }))
+    f.set(history, history.map(node => entry(node.key)), 'replace')
+    const register = vi.spyOn(PlaybackScope.prototype, 'register')
+    const upsert = vi.spyOn(SessionPlayback.prototype, 'upsert')
+    const view = render(f.tree())
+    expect(view.container.querySelectorAll('article[data-node]')).toHaveLength(history.length)
+    expect(f.playback()?.active).toBe(false)
+    expect(register).not.toHaveBeenCalled()
+    expect(upsert).not.toHaveBeenCalled()
   })
 
   it('keeps live atomic payload updates behind the native presentation and DOM text barriers without re-registering', async () => {
@@ -649,11 +765,11 @@ describe('session playback injected into the official flow and keyed renderers',
       step: { turn: 1, step: 1, status: 'closed' },
     } } as unknown as SourceNode
     await act(async () => { f.set([interrupted]) })
-    expect(upsert.mock.calls.find(([owner]: Parameters<SessionPlayback['upsert']>) => owner === JSON.stringify([card.key, '']))?.[2]).toBe(false)
-    upsert.mockClear()
+    expect(f.playback()?.isAnimated(JSON.stringify([card.key, -1]))).toBe(false)
+    expect(upsert).not.toHaveBeenCalled()
     const moved = { ...interrupted, anchorSeq: card.anchorSeq + 10 } as SourceNode
     await act(async () => { f.set([moved]) })
-    expect(upsert.mock.calls.find(([owner]: Parameters<SessionPlayback['upsert']>) => owner === JSON.stringify([card.key, '']))?.[1][0]?.order[0]).toBe(moved.anchorSeq)
+    expect(f.playback()?.cardOrder(JSON.stringify([card.key, '']))[0]).toBe(moved.anchorSeq)
   })
 
   it('does not recheck pending groups during unrelated playback, and observes a later first block', async () => {
@@ -667,7 +783,8 @@ describe('session playback injected into the official flow and keyed renderers',
       view.rerender(f.tree())
     })
     expect(view.container.querySelector('[data-group]')).toBeNull()
-    const playback = registration.mock.contexts[0]!.playback
+    expect(registration).not.toHaveBeenCalled()
+    const playback = f.playback()!.playback
     const instance = vi.spyOn(playback, 'read')
     f.lookup.mockClear()
     // No parent or Chat update: only another playback source is changing.
