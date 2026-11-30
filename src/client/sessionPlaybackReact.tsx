@@ -3,6 +3,7 @@ import {
   useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode,
 } from 'react'
 import type { AssistantBlock, ChatConversationViewNode, ChatFlowSlotProps, ChatNode, ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
+import type { ConversationGroupData, GroupSnapshot } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { PRESET_CONFIG, type StreamSmoothingPreset } from './streamPresets.ts'
 import type { SettingsSource } from './flowPresentationAdapter.tsx'
 import { SessionPlayback, type PlaybackDisplay, type PlaybackSegment } from './sessionPlayback.ts'
@@ -19,6 +20,8 @@ type RenderSlot = (name: string, props: Record<string, unknown>, ...args: unknow
 type AssistantProps = ChatNodeViewProps<'assistant-step'> & { renderSlot?: RenderSlot }
 type NodeProps = { node?: unknown; sessionId?: unknown; groupPart?: string } & Record<string, unknown>
 type SourceNode = ChatNode
+type NodeReader = { get(key: string): ChatConversationViewNode | undefined }
+export type PlaybackGroupReader = (sessionId: string, key: string) => GroupSnapshot<ConversationGroupData<'chat'>> | undefined
 
 function identity(key: string, part?: string): string { return JSON.stringify([key, part ?? '']) }
 function sourceIdentity(owner: string, node: SourceNode | undefined): string {
@@ -88,6 +91,15 @@ function playbackAdmission(scope: PlaybackScope, node: SourceNode | undefined, g
     earlierLive ||= live
   }
   return { ids, liveIds }
+}
+
+/** A native history row needs no block identities or playback subscriptions. */
+function hasLiveSource(scope: PlaybackScope, value: ChatConversationViewNode | undefined): boolean {
+  const node = value as SourceNode | undefined
+  if (node === undefined) return false
+  return node.kind === 'assistant-step'
+    ? scope.baseline.isLiveStep(node.data.turn, node.data.step)
+    : scope.baseline.isLiveSeq(node.anchorSeq)
 }
 
 /** One playback clock belongs to the injected Flow, never to a node renderer. */
@@ -462,15 +474,18 @@ function RegisteredPlaybackNodeSource({ scope, nodeKey, groupPart, order, groupK
   return null
 }
 
-function PlaybackGroupSource({ flow, scope, groupKey, order, managedKinds }: {
+function PlaybackGroupSource({ flow, scope, groupKey, order, managedKinds, builder }: {
   flow: ChatFlowSlotProps; scope: PlaybackScope; groupKey: Parameters<ChatFlowSlotProps['useChatGroup']>[0]
-  order: readonly number[]; managedKinds: ReadonlySet<string>
+  order: readonly number[]; managedKinds: ReadonlySet<string>; builder: NodeReader | undefined
 }) {
   const group = flow.useChatGroup(groupKey, value => value)
-  return createElement(Fragment, null, ...group?.members.map((member, index) => createElement(PlaybackNodeSource, {
-    key: identity(member.key, member.groupPart), flow, scope, nodeKey: member.key, groupPart: member.groupPart,
-    order: [...order, index], groupKey: String(groupKey), managedKinds,
-  })) ?? [])
+  return createElement(Fragment, null, ...group?.members.flatMap((member, index) => {
+    if (!hasLiveSource(scope, builder?.get(member.key))) return []
+    return [createElement(PlaybackNodeSource, {
+      key: identity(member.key, member.groupPart), flow, scope, nodeKey: member.key, groupPart: member.groupPart,
+      order: [...order, index], groupKey: String(groupKey), managedKinds,
+    })]
+  }) ?? [])
 }
 
 /** Original Hooks own disclosures and search/focus; observe only the refs they hand us. */
@@ -495,9 +510,9 @@ function useVisibilityHook(original: ChatFlowSlotProps['useGroupAction'], scope:
   }, [original, scope, active])
 }
 
-export function SessionPlaybackFlow({ Inner, props, settings, managedNodeKinds, preset = 'balanced' }: {
+export function SessionPlaybackFlow({ Inner, props, settings, managedNodeKinds, preset = 'balanced', readGroup }: {
   Inner: ComponentType<ChatFlowSlotProps>; props: ChatFlowSlotProps; settings: SettingsSource; managedNodeKinds: ReadonlySet<string>
-  preset?: StreamSmoothingPreset
+  preset?: StreamSmoothingPreset; readGroup?: PlaybackGroupReader | undefined
 }) {
   const preferences = useSyncExternalStore(settings.subscribe, settings.getSnapshot, settings.getSnapshot)
   const takeover = useCallback(() => settings.takeoverEnabled?.() ?? true, [settings])
@@ -512,23 +527,24 @@ export function SessionPlaybackFlow({ Inner, props, settings, managedNodeKinds, 
   }, [])
   const active = ready && preferences.enabled && preferences.motionPreference !== 'force-reduced'
     && !(preferences.motionPreference === 'auto' && reduced)
-  return createElement(ActiveSessionPlaybackFlow, { Inner, props, settings, managedNodeKinds, preset, active })
+  return createElement(ActiveSessionPlaybackFlow, { Inner, props, settings, managedNodeKinds, preset, active, readGroup })
 }
 
-function ActiveSessionPlaybackFlow({ Inner, props, settings, managedNodeKinds, preset, active }: {
+function ActiveSessionPlaybackFlow({ Inner, props, settings, managedNodeKinds, preset, active, readGroup }: {
   Inner: ComponentType<ChatFlowSlotProps>; props: ChatFlowSlotProps; settings: SettingsSource; managedNodeKinds: ReadonlySet<string>
-  preset: StreamSmoothingPreset; active: boolean
+  preset: StreamSmoothingPreset; active: boolean; readGroup?: PlaybackGroupReader | undefined
 }) {
   // A replaced builder is a synchronized window of the same session, not a
   // new playback owner. Session switches alone create a new presentation ledger.
   const builder = props.useChat(snapshot => snapshot.nodes)
   return createElement(SessionPlaybackFlowScope, { key: String(props.sessionId), Inner, props, settings,
-    managedNodeKinds, builder, preset, active })
+    managedNodeKinds, builder, preset, active, readGroup })
 }
 
-function SessionPlaybackFlowScope({ Inner, props, settings, managedNodeKinds, builder, preset, active }: {
+function SessionPlaybackFlowScope({ Inner, props, settings, managedNodeKinds, builder, preset, active, readGroup }: {
   Inner: ComponentType<ChatFlowSlotProps>; props: ChatFlowSlotProps; settings: SettingsSource
-  managedNodeKinds: ReadonlySet<string>; builder: unknown; preset: StreamSmoothingPreset; active: boolean
+  managedNodeKinds: ReadonlySet<string>; builder: NodeReader | undefined; preset: StreamSmoothingPreset; active: boolean
+  readGroup?: PlaybackGroupReader | undefined
 }) {
   const preferences = useSyncExternalStore(settings.subscribe, settings.getSnapshot, settings.getSnapshot)
   const runtimeTuning = useSyncExternalStore(debugRuntime.subscribe, debugRuntime.activeTuning, debugRuntime.activeTuning)
@@ -569,6 +585,10 @@ function SessionPlaybackFlowScope({ Inner, props, settings, managedNodeKinds, bu
       const node = builder === undefined ? undefined : (builder as { get(key: string): SourceNode | undefined }).get(member.key)
       if (node === undefined) return false
       if (!managedNodeKinds.has(node.kind)) return true
+      if (!hasLiveSource(scope, node) && (node.kind !== 'assistant-step'
+        || node.data.blocks.some(block => block.kind !== 'tool-call'
+          && (member.groupPart !== 'reasoning' || block.kind === 'reasoning')
+          && (member.groupPart !== 'response' || block.kind !== 'reasoning')))) return true
       const admission = playbackAdmission(scope, node, member.groupPart)
       if (admission.ids.length === 0) return false
       // Static members were historically entered on their first queue insert.
@@ -608,11 +628,21 @@ function SessionPlaybackFlowScope({ Inner, props, settings, managedNodeKinds, bu
     const visible = !active || admitted.current.entered ? group : undefined
     return selector ? selector(visible) : visible
   }, [props.useChatGroup, scope, active, builder, managedNodeKinds])
-  const sources = active ? props.entries.map((entry, index) => entry.kind === 'node'
-    ? createElement(PlaybackNodeSource, { key: identity(entry.key, entry.groupPart), flow: props, scope,
-      nodeKey: entry.key, groupPart: entry.groupPart, order: [index, 0], managedKinds: managedNodeKinds })
-    : createElement(PlaybackGroupSource, { key: `group:${entry.key}`, flow: props, scope,
-      groupKey: entry.key, order: [index], managedKinds: managedNodeKinds })) : []
+  const sources = active ? props.entries.flatMap<ReactNode>((entry, index) => {
+    const getNode = (key: string) => builder?.get(key)
+    if (entry.kind === 'node') {
+      if (!hasLiveSource(scope, getNode(entry.key))) return []
+      return [createElement(PlaybackNodeSource, { key: identity(entry.key, entry.groupPart), flow: props, scope,
+        nodeKey: entry.key, groupPart: entry.groupPart, order: [index, 0], managedKinds: managedNodeKinds })]
+    }
+    const group = readGroup?.(String(props.sessionId), entry.key)
+    // Official keyed sources let static groups bypass the observer tree too.
+    // A reduced/custom Flow without those readers keeps the group observer.
+    if (readGroup !== undefined && (group === undefined || group.data.closed)
+      && !group?.members.some(member => hasLiveSource(scope, getNode(member.key)))) return []
+    return [createElement(PlaybackGroupSource, { key: `group:${entry.key}`, flow: props, scope,
+      groupKey: entry.key, order: [index], managedKinds: managedNodeKinds, builder })]
+  }) : []
   const context = useMemo(() => ({ scope, active }), [scope, active])
   return createElement(PlaybackContext.Provider, { value: context }, ...sources,
     createElement(Inner, { ...props, key: 'official-flow', useGroupAction, useChatGroup: useChatGroup as ChatFlowSlotProps['useChatGroup'] }))
@@ -622,9 +652,15 @@ function SessionPlaybackFlowScope({ Inner, props, settings, managedNodeKinds, bu
 export function SessionPlaybackNode({ Inner, owner }: { Inner: ComponentType<any>; owner: NodeProps }): ReactNode {
   const context = useContext(PlaybackContext)
   const node = owner.node as NonNullable<SourceNode> | undefined
+  const attached = useRef(false)
   if (context === null || node === undefined) return createElement(Inner, owner)
   if (node.kind === 'assistant-step') {
-    const admission = context.active ? playbackAdmission(context.scope, node, owner.groupPart) : { ids: [], liveIds: [] }
+    const live = context.active && hasLiveSource(context.scope, node)
+    // An open tail may later acquire live suffixes. Preserve its native state
+    // across that transition; settled historical rows never mount this owner.
+    attached.current ||= live || node.data.status === 'running'
+    if (!attached.current) return createElement(Inner, owner)
+    const admission = live ? playbackAdmission(context.scope, node, owner.groupPart) : { ids: [], liveIds: [] }
     const ownerKey = identity(node.key, owner.groupPart)
     return createElement(SessionPlaybackAssistant, { Inner: Inner as ComponentType<AssistantProps>,
       owner: owner as unknown as AssistantProps, scope: context.scope, ownerKey, liveIds: admission.liveIds })
@@ -734,7 +770,19 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
   Inner: ComponentType<AssistantProps>; owner: AssistantProps; scope: PlaybackScope; ownerKey: string; liveIds: readonly string[]
 }): ReactNode {
   const { node } = owner
-  const root = useRef<HTMLDivElement>(null)
+  const root = useRef<HTMLElement>(null)
+  const anchor = useRef<HTMLTemplateElement>(null)
+  const resolveRoot = useCallback(() => {
+    const marker = anchor.current
+    return marker?.closest<HTMLElement>('[data-chat-node-key]')
+      ?? (marker?.nextElementSibling as HTMLElement | null) ?? null
+  }, [])
+  const anchorRef = useCallback((marker: HTMLTemplateElement | null) => {
+    anchor.current = marker
+    root.current = resolveRoot()
+  }, [resolveRoot])
+  // Refresh the host after native refs attach and before DOM-text effects read it.
+  useLayoutEffect(() => { root.current = resolveRoot() })
   const speed = useRef(scope.speedCps)
   speed.current = scope.speedCps
   const revealed = useRef(0)
@@ -756,6 +804,7 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
     scope.playback.subscribeSourceChanges(playbackIds, listener), [scope, playbackIds])
   useSyncExternalStore(subscribe, read, read)
   const isStatic = !scope.active || liveIds.length === 0
+  const nativeEntered = useRef(false)
   const disclosureControls = isStatic ? EMPTY_SOURCE_IDS : node.data.blocks.flatMap((block, index) => {
     if (block.kind !== 'reasoning') return []
     const id = ids[index]!
@@ -840,6 +889,7 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
     projected.push(!admitted ? { kind: 'text', text: '' }
       : block.kind === 'text' || block.kind === 'reasoning' ? { ...block, text } : block)
   }
+  nativeEntered.current ||= isStatic || entered
   mountedReasoning.current = isStatic ? [] : projected.flatMap((block, index) => block.kind === 'reasoning' && block.text.trim() !== ''
     && (owner.groupPart === undefined || owner.groupPart === 'reasoning') ? [ids[index]!] : [])
   const displayedLength = isStatic ? 0 : projected.reduce((sum, block) => sum + (block.kind === 'text' || block.kind === 'reasoning' ? block.text.length : 0), 0)
@@ -879,14 +929,20 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
       return (render as Function)(name, props, ...args)
     }) as AssistantProps['renderSlot']
   }, [isStatic, owner.renderSlot, node.data.blocks, projected, ownerKey, scope, live])
-  if (isStatic) return createElement(FollowHost, { active: false, speedCpsRef: speed, revealedCharsRef: revealed,
-    revealScaleRef: scope.revealScale, hostRef: root, controlScroll: scope.preferences.controlScroll, predictive: false,
-    children: createElement(Inner, { ...owner, useDisclosure }) })
-  if (!entered) return null
-  return createElement(FollowHost, { active: pending, speedCpsRef: speed, revealedCharsRef: revealed,
-    revealScaleRef: scope.revealScale,
-    hostRef: root, controlScroll: scope.preferences.controlScroll, predictive: false,
-    children: createElement(Inner, { ...owner, useDisclosure, ...(renderSlot === undefined ? {} : { renderSlot }), node: { ...node, data: { ...node.data, blocks: projected,
-      status: pending ? 'running' : node.data.status } } }),
-  })
+  // Official Flow spacing relies on an unadmitted renderer slot staying :empty.
+  if (!nativeEntered.current) return null
+  const native = nativeEntered.current ? createElement(Inner, { ...owner, key: 'official', useDisclosure,
+    ...(!isStatic && renderSlot !== undefined ? { renderSlot } : {}),
+    ...(!isStatic ? { node: { ...node, data: { ...node.data, blocks: projected,
+      status: pending ? 'running' : node.data.status } } } : {}) }) : null
+  const follow = !isStatic && entered ? createElement(FollowHost, {
+    key: 'follow', externalHost: true, resolveHost: resolveRoot, hostRef: root,
+    active: pending, speedCpsRef: speed, revealedCharsRef: revealed,
+    revealScaleRef: scope.revealScale, controlScroll: scope.preferences.controlScroll, predictive: false,
+  }) : null
+  return createElement(Fragment, null,
+    createElement('template', { key: 'anchor', ref: anchorRef, 'data-session-playback-anchor': '' }),
+    native,
+    follow,
+  )
 }

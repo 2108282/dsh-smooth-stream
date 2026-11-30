@@ -2,7 +2,9 @@ import { createElement, useMemo, useSyncExternalStore, type ComponentType } from
 import type { Context } from '@deepseek-ai/cordis'
 import type { StoredEntry } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ChatFlowSlotProps } from '@deepseek-ai/dsh-client-ui-chat/client'
-import { SessionPlaybackFlow } from './sessionPlaybackReact.tsx'
+import type { SessionId } from '@deepseek-ai/dsh-client-connection/client'
+import type { GroupKey } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import { SessionPlaybackFlow, type PlaybackGroupReader } from './sessionPlaybackReact.tsx'
 import type { StreamSmoothingPreset } from './streamPresets.ts'
 import type { StreamSettings } from '../settings.ts'
 
@@ -53,12 +55,17 @@ export function installFlowPresentationAdapter(
       const Inner = original as ComponentType<ChatFlowSlotProps>
       const wrapped = function SmoothStreamFlowEntry(props: ChatFlowSlotProps) {
         const version = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+        const conversation = disposed ? undefined : ctx.get('uiConversation')
+        const readGroup = useMemo<PlaybackGroupReader | undefined>(() => typeof conversation?.binding !== 'function'
+          ? undefined
+          : (sessionId, key) => conversation.binding(sessionId as SessionId).snapshot.getSnapshot()
+            .views.grouped('chat')?.groupSource(key as GroupKey).getSnapshot(), [conversation])
         const managedNodeKinds = useMemo(() => new Set(disposed ? [] : ctx.slots.entries(CHAT_NODE_SLOT)
           .filter(nodeEntry => nodeEntry.options.key !== undefined
             && canManageRenderer(nodeEntry.options.key, nodeEntry.component))
           .map(nodeEntry => String(nodeEntry.options.key))), [version])
         return disposed ? createElement(Inner, props)
-          : createElement(SessionPlaybackFlow, { Inner, props, settings, managedNodeKinds, preset })
+          : createElement(SessionPlaybackFlow, { Inner, props, settings, managedNodeKinds, preset, readGroup })
       }
       originals.set(entry, { original, wrapped })
       entry.component = wrapped

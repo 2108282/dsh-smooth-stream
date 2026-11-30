@@ -1,6 +1,6 @@
 # dsh-smooth-stream
 
-> **Main rebuild candidate 0.11.0-rebuild.14**: Static conversation history now bypasses stream playback registration and queue work; playback toggles reuse and freeze the session baseline instead of rescanning the full event history. See the [rebuild.14 notes](docs/changes-0.11.0-rebuild.14.md). Real WebView/device load time has not been measured, so this does not claim to fix all on-device stutter.
+> **Main rebuild candidate 0.11.0-rebuild.15**: Settled history goes directly to the official renderer, historical groups bypass playback source observers, and session entry no longer scans the full event window. Only live additions enter playback. See the [rebuild.15 notes](docs/changes-0.11.0-rebuild.15.md). Real WebView/device load time has not been measured.
 
 > **Transform jumpy AI outputs into a calm, teleprompter-smooth reading experience.**  
 > Physics-based stream rendering and zero-reflow viewport tracking for the DeepSeek Harness (`dsh`) Web UI.
@@ -106,7 +106,7 @@ Verified by local browser-level audit suites:
 
 ### Installation
 
-**`0.11.0-rebuild.14` has not been published to npm.** Local builds produce prebuilt `lib` files and a matching `.tgz` archive. Installing by npm package name or using an older `dist` download URL will not install this candidate.
+**`0.11.0-rebuild.15` has not been published to npm.** Local builds produce prebuilt `lib` files and a matching `.tgz` archive. Installing by npm package name or using an older `dist` download URL will not install this candidate.
 
 Use the absolute path of the built local plugin directory in DSH's **Plugins → Add plugin** flow. Alternatively, use the existing CLI from your DeepSeek Harness checkout:
 

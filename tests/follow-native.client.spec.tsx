@@ -11,13 +11,18 @@ const shiftOf = (element: HTMLElement): number => Number(
 )
 const px = (value: string): number => Number.parseFloat(value) || 0
 
-function Probe({ active = true }: { active?: boolean }) {
+function Probe({ active = true, external = false }: { active?: boolean; external?: boolean }) {
   const speed = useRef(300)
+  const native = useRef<HTMLSpanElement>(null)
+  if (external) return <>
+    <span ref={native} data-native-reply>streaming native row</span>
+    <FollowHost active={active} speedCpsRef={speed} externalHost resolveHost={() => native.current} />
+  </>
   return <FollowHost active={active} speedCpsRef={speed}>streaming native row</FollowHost>
 }
 
 /** ChatView column -> renderer contents seat -> process group -> member flow. */
-function NativeFlow({ active = true, status = true }: { active?: boolean, status?: boolean }) {
+function NativeFlow({ active = true, status = true, external = false }: { active?: boolean, status?: boolean, external?: boolean }) {
   return (
     <div data-conversation-scroll>
       <div data-chat-flow data-native-column>
@@ -27,7 +32,7 @@ function NativeFlow({ active = true, status = true }: { active?: boolean, status
             <div data-step-process-body>
               <div data-step-process-content data-chat-flow>
                 <div data-chat-flow-key="assistant" data-chat-anchor-key="assistant" data-chat-flow-kind="assistant">
-                  <div data-slot="conversation.chat.node"><Probe active={active} /></div>
+                  <div data-slot="conversation.chat.node"><Probe active={active} external={external} /></div>
                 </div>
               </div>
             </div>
@@ -93,8 +98,13 @@ describe('native Chat flow follow', () => {
     expect(surfaces).not.toContain(view.container.querySelector('[data-chat-flow-key="assistant"]'))
   })
 
-  it('compensates a wrap committed inside a nested group before paint and hands reader ownership back', async () => {
-    const view = render(<NativeFlow />)
+  it.each([false, true])('compensates native wraps before paint and hands reader ownership back (external host: %s)', async (external: boolean) => {
+    const view = render(<NativeFlow external={external} />)
+    if (external) {
+      const seat = view.container.querySelector('[data-slot="conversation.chat.node"]')!
+      expect(seat.children).toHaveLength(1)
+      expect(seat.firstElementChild?.hasAttribute('data-native-reply')).toBe(true)
+    }
     const { port, column, status, surfaces, grow } = geometry(view.container)
     await act(() => vi.advanceTimersByTimeAsync(240))
     const before = -port.scrollTop + shiftOf(surfaces[0]!)

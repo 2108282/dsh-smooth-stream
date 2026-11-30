@@ -25,9 +25,9 @@ function source(blockSeq = 1, blockIndex = 0, attemptId = 'attempt-a'): EntryBlo
   return { turn: 1, step: 0, attemptId, blockIndex, blockSeq }
 }
 const disposers: (() => void)[] = []
-function fixture(openState: 'cold' | 'loading' | 'open' | 'error' = 'open', entries: readonly Entry[] = []) {
+function fixture(openState: 'cold' | 'loading' | 'open' | 'error' = 'open', entries: readonly Entry[] = [], initial?: EntryBaselineWindow) {
   const session = observable({ openState })
-  const events = observable<EntryBaselineWindow>({ entries, revision: 0, change: { kind: 'replace', entries } })
+  const events = observable<EntryBaselineWindow>(initial ?? { entries, revision: 0, change: { kind: 'replace', entries } })
   let binding: EntryBaselineBinding | undefined = { session, eventSource: events }
   disposers.push(installEntryBaselineSource({ binding: () => binding }))
   const baseline = createEntryBaseline('session-a')
@@ -51,6 +51,79 @@ afterEach(() => {
 })
 
 describe('session entry baseline', () => {
+  it('never reads or walks full history on entry, replace, prepend, or static admission', () => {
+    const scan = vi.fn(() => { throw new Error('historical event window was inspected') })
+    const unread = new Proxy([] as Entry[], { get: scan })
+    const { baseline, events } = fixture('open', [], {
+      get entries() { return scan() }, revision: 4, change: { kind: 'replace', entries: unread },
+    })
+    const staticBlock = () => {
+      expect(baseline.isLiveStep(1, 0)).toBe(false)
+      expect(baseline.isAnimatedBlock(source())).toBe(false)
+      expect(baseline.readBlock(source(), 'historical')).toMatchObject({ initialText: 'historical', animate: false })
+    }
+    staticBlock()
+    events.set({ get entries() { return scan() }, revision: 5, change: { kind: 'replace', entries: unread } })
+    staticBlock()
+    events.set({ get entries() { return scan() }, revision: 6, change: { kind: 'prepend', entries: unread } })
+    staticBlock()
+    baseline.setPlaybackActive(false)
+    baseline.setPlaybackActive(true)
+    expect(scan).not.toHaveBeenCalled()
+  })
+
+  it('defers an already-retained rope until a real unknown-block continuation needs its prefix', () => {
+    const history = [chunk(1, 'block-start'), chunk(2, 'text-delta', 'old😀')]
+    const materialize = vi.fn(() => history)
+    const { baseline, events } = fixture('open', [], {
+      get entries() { return materialize() }, revision: 8, change: { kind: 'append', entries: history.slice(1) },
+    })
+    expect(baseline.readBlock(source(), 'old😀').animate).toBe(false)
+    expect(materialize).not.toHaveBeenCalled()
+    events.set({ entries: [], revision: 9, change: { kind: 'append', entries: [chunk(3, 'text-delta', ' live')] } })
+    expect(materialize).toHaveBeenCalledTimes(1)
+    // A stale React publication cannot consume or shorten the frozen prefix.
+    expect(baseline.readBlock(source(), 'old😀')).toMatchObject({ initialText: 'old😀', animate: true })
+    expect(baseline.readBlock(source(), 'old😀 live')).toMatchObject({ initialText: 'old😀', animate: true })
+    events.set({ entries: [], revision: 10, change: { kind: 'append', entries: [chunk(4, 'text-delta', ' tail')] } })
+    expect(materialize).toHaveBeenCalledTimes(1)
+    expect(baseline.readBlock(source(), 'old😀 live tail').initialText).toBe('old😀')
+  })
+
+  it('hydrates only the active attempt tail and leaves preceding durable history unread', () => {
+    const inspectHistory = vi.fn(() => { throw new Error('durable history was inspected') })
+    const older: Entry = { type: 'event', get event() { return inspectHistory() } }
+    const boundary: Entry = { type: 'event', event: { type: 'step/start', seq: 0, data: { turn: 1, step: 0 } } }
+    const { baseline, publish } = fixture('open', [older, boundary, chunk(1, 'block-start'), chunk(2, 'text-delta', 'old')])
+    publish('append', [chunk(3, 'text-delta', ' live')])
+    expect(baseline.readBlock(source(), 'old live')).toMatchObject({ initialText: 'old', animate: true })
+    expect(inspectHistory).not.toHaveBeenCalled()
+  })
+
+  it('indexes live steps without giving replayed or prepended history live provenance', () => {
+    const { baseline, publish } = fixture()
+    publish('prepend', [chunk(1, 'block-start'), chunk(2, 'text-delta', 'old')])
+    expect(baseline.isLiveStep(1, 0)).toBe(false)
+    publish('append', [{ type: 'event', event: { type: 'assistant/message', seq: 10,
+      surfaceOp: { replay: true }, data: { turn: 1, step: 0 } } }])
+    publish('append', [{ ...chunk(11, 'text-delta', 'history'), type: 'event' }])
+    publish('append', [{ type: 'event', event: { type: 'tool/result', seq: 11.5, data: { turn: 1, step: 0 } } }])
+    expect(baseline.isLiveStep(1, 0)).toBe(false)
+    expect(baseline.isLiveSeq(10)).toBe(false)
+    expect(baseline.isLiveSeq(11)).toBe(false)
+    expect(baseline.isLiveSeq(11.5)).toBe(true)
+    publish('append', [chunk(12, 'block-start'), chunk(13, 'text-delta', 'new')])
+    expect(baseline.isLiveStep(1, 0)).toBe(true)
+    expect(baseline.isLiveStep(2, 0)).toBe(false)
+    baseline.setPlaybackActive(false)
+    baseline.setPlaybackActive(true)
+    expect(baseline.isLiveStep(1, 0)).toBe(false)
+    publish('append', [chunk(14, 'text-delta', '+new')])
+    expect(baseline.isLiveStep(1, 0)).toBe(true)
+    publish('replace', [])
+    expect(baseline.isLiveStep(1, 0)).toBe(false)
+  })
+
   it('shows cached open content immediately, including a running attempt', () => {
     const { baseline } = fixture('open', [chunk(1, 'block-start'), chunk(2, 'text-delta', 'already here')])
     expect(baseline.readBlock(source(), 'already here')).toMatchObject({ initialText: 'already here', animate: false })
@@ -228,6 +301,11 @@ describe('session entry baseline', () => {
     expect(baseline.readBlock(answer, 'old answer new answer')).toMatchObject({ initialText: 'old answer', animate: true })
     expect(baseline.settledBlock(1, 0, 7, 0, 'text')).toBeUndefined()
     expect(baseline.settledBlock(1, 0, 8, 0, 'reasoning')).toBeUndefined()
+    baseline.setPlaybackActive(false)
+    baseline.setPlaybackActive(true)
+    expect(baseline.settledBlock(1, 0, 7, 1, 'text')).toEqual(answer)
+    expect(baseline.readBlock(answer, 'old answer new answer'))
+      .toMatchObject({ initialText: 'old answer new answer', animate: false })
     publish('replace', [entry])
     expect(baseline.settledBlock(1, 0, 7, 0, 'reasoning')).toBeUndefined()
   })
@@ -241,6 +319,57 @@ describe('session entry baseline', () => {
     expect(next).toMatchObject({ initialText: 'queued', animate: false })
     expect(next.generation).not.toBe(old.generation)
     expect(baseline.isLiveSeq(2)).toBe(false)
+  })
+
+  it.each(['append', 'settle-assistant'] as const)('keeps an entry-time prefix static when %s arrives without another live chunk', (kind: 'append' | 'settle-assistant') => {
+    const { baseline, events, publish } = fixture('open', [
+      chunk(1, 'block-start', '', 8), chunk(2, 'text-delta', 'already displayed', 8),
+    ])
+    const message: Entry = { type: 'event', event: { type: 'assistant/message', seq: 3, surfaceOp: 'append',
+      data: { turn: 1, step: 0, message: { content: [{ type: 'text', text: 'already displayed' }] } } } }
+    if (kind === 'append') publish('append', [message])
+    else events.set({ entries: [message], revision: events.getSnapshot().revision + 1,
+      change: { kind, attemptId: 'attempt-a', entry: message } })
+    const mapped = baseline.settledBlock(1, 0, 3, 0, 'text')
+    expect(mapped).toEqual(source(1, 8))
+    expect(baseline.readBlock(mapped!, 'already displayed')).toMatchObject({ initialText: 'already displayed', animate: false })
+  })
+
+  it.each(['assistant/attempt', 'step/start', 'step/end', 'llm/retry', 'retired-attempt'])('does not revive an entry-time attempt after %s', (boundary: string) => {
+    const { baseline, events, publish } = fixture('open', [chunk(1, 'block-start'), chunk(2, 'text-delta', 'same text')])
+    const entry: Entry = { type: 'event', event: { type: boundary, seq: 3, data: { turn: 1, step: 0 } } }
+    if (boundary === 'retired-attempt') events.set({ entries: [], revision: events.getSnapshot().revision + 1,
+      change: { kind: 'settle-assistant', attemptId: 'attempt-a' } })
+    else publish('append', [entry])
+    publish('append', [{ type: 'event', event: { type: 'assistant/message', seq: 4, surfaceOp: 'append',
+      data: { turn: 1, step: 0, message: { content: [{ type: 'text', text: 'same text' }] } } } }])
+    expect(baseline.settledBlock(1, 0, 4, 0, 'text')).toBeUndefined()
+    expect(baseline.readBlock({ turn: 1, step: 0, attemptId: undefined, blockIndex: undefined, blockSeq: 4 }, 'same text'))
+      .toMatchObject({ initialText: '', animate: true })
+  })
+
+  it('preserves unmounted block identities through the official successful append then retirement order', () => {
+    const { baseline, events, publish } = fixture('open', [
+      chunk(1, 'block-start', '', 3, 'attempt-a', 'reasoning'),
+      chunk(2, 'reasoning-delta', 'old thought', 3),
+    ])
+    // New response starts live without requiring a read of the old thought.
+    publish('append', [chunk(3, 'block-start', '', 8), chunk(4, 'text-delta', 'new answer', 8)])
+    const message: Entry = { type: 'event', event: { type: 'assistant/message', seq: 5, surfaceOp: 'append',
+      data: { turn: 1, step: 0, message: { content: [
+        { type: 'reasoning', text: 'old thought' }, { type: 'text', text: 'new answer' },
+      ] } } } }
+    publish('append', [message])
+    events.set({ entries: [message], revision: events.getSnapshot().revision + 1,
+      change: { kind: 'settle-assistant', attemptId: 'attempt-a' } })
+    const thought = baseline.settledBlock(1, 0, 5, 0, 'reasoning')!
+    const answer = baseline.settledBlock(1, 0, 5, 1, 'text')!
+    expect(thought).toEqual(source(1, 3))
+    expect(answer).toEqual(source(3, 8))
+    expect(baseline.readBlock(thought, 'old thought')).toMatchObject({ initialText: 'old thought', animate: false })
+    expect(baseline.readBlock(answer, 'new answer')).toMatchObject({ initialText: '', animate: true })
+    publish('append', [{ ...message, event: { ...message.event, seq: 6 } }])
+    expect(baseline.settledBlock(1, 0, 6, 1, 'text')).toBeUndefined()
   })
 
   it('uses conservative static content for missing binding, unknown mapping and missed source revisions', () => {

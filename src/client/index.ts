@@ -1,4 +1,4 @@
-import { createElement, useSyncExternalStore, type ComponentType } from 'react'
+import { createElement, type ComponentType } from 'react'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
@@ -285,11 +285,8 @@ export function apply(ctx: ClientContext): void {
     if (!MANAGED_NODE_KINDS.has(key) || SKIP_WRAP.has(key) || !isWrappableComponent(original)) return original
     const Inner = original
     return function SmoothStreamRendererAdapter(props: Record<string, unknown>) {
-      const preferences = useSyncExternalStore(settings.subscribe, settings.getSnapshot, settings.getSnapshot)
-      const ready = useSyncExternalStore(settings.subscribe,
-        () => settings.takeoverEnabled(), () => settings.takeoverEnabled())
       const playback = useSessionPlayback()
-      if (!ready || !preferences.enabled || playback === null) return createElement(Inner, props)
+      if (playback === null) return createElement(Inner, props)
       return createElement(SessionPlaybackNode, { Inner, owner: props })
     }
   }))

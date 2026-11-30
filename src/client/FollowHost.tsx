@@ -21,6 +21,8 @@ export function FollowHost({
   predictiveRef,
   controlScroll = true,
   hostRef,
+  externalHost = false,
+  resolveHost,
   className,
   entranceActive,
   children,
@@ -37,14 +39,23 @@ export function FollowHost({
   predictiveRef?: { current: boolean } | undefined
   /** False leaves conversation bottom-follow to the Host. */
   controlScroll?: boolean
-  hostRef?: { current: HTMLDivElement | null } | undefined
-  children: ReactNode
+  hostRef?: { current: HTMLElement | null } | undefined
+  /** Observe an official renderer root without inserting a wrapper around it. */
+  externalHost?: boolean | undefined
+  /** Resolve the native host after its sibling renderer has committed. */
+  resolveHost?: (() => HTMLElement | null) | undefined
+  children?: ReactNode
   className?: string | undefined
   /** Optional marker for a generic row's one-shot entrance animation. */
   entranceActive?: boolean | undefined
 }) {
-  const localRootRef = useRef<HTMLDivElement>(null)
+  const localRootRef = useRef<HTMLElement>(null)
   const rootRef = hostRef ?? localRootRef
+  // This effect intentionally precedes useConversationFollow's layout effects:
+  // the anchor and official sibling are committed before either hook reads it.
+  useLayoutEffect(() => {
+    if (externalHost) rootRef.current = resolveHost?.() ?? (resolveHost === undefined ? rootRef.current : null)
+  })
   useConversationFollow(
     rootRef,
     active || entrance,
@@ -91,9 +102,14 @@ export function FollowHost({
       if (growthFrame !== null) cancelAnimationFrame(growthFrame)
     }
   }, [rootRef, watchesGrowth])
+  if (externalHost) return null
+  const setLocalRoot = (element: HTMLDivElement | null): void => {
+    if (hostRef === undefined) localRootRef.current = element
+    else hostRef.current = element
+  }
   return (
     <div
-      ref={rootRef}
+      ref={externalHost ? undefined : setLocalRoot}
       className={className === undefined ? css.follow : `${css.follow} ${className}`}
       data-entrance={entranceActive === undefined ? undefined : entranceActive ? 'active' : 'idle'}
     >

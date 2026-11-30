@@ -8,7 +8,7 @@ import {
 } from 'react'
 import type { AssistantBlock, ChatConversationViewNode, ChatFlowSlotProps, ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {
-  ConversationMatch, ConversationNodeDefinition, ConversationViewDefinition, ConversationViewNode,
+  ConversationGroupData, ConversationMatch, ConversationNodeDefinition, ConversationViewDefinition, ConversationViewNode, GroupSnapshot,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PlaybackScope, SessionPlaybackFlow, SessionPlaybackNode, useSessionPlayback } from '../src/client/sessionPlaybackReact.tsx'
@@ -24,7 +24,7 @@ import { STREAM_ORDER_DATA_KEY, streamOrderDefinition, type StreamOrderData } fr
 type SourceNode = ChatConversationViewNode
 type AssistantOwner = ChatNodeViewProps<'assistant-step'>
 type Entry = ChatFlowSlotProps['entries'][number]
-type Group = NonNullable<ReturnType<ChatFlowSlotProps['useChatGroup']>>
+type Group = GroupSnapshot<ConversationGroupData<'chat'>>
 type ProbeOwner = AssistantOwner & {
   children?: ReactNode
   renderSlot: (name: string, props: Record<string, unknown>) => ReactNode
@@ -204,7 +204,7 @@ function entry(key: string, groupPart?: string): Entry {
 }
 
 /** Only the shipped Inner renderers are replaced; all admission, projection and clocks are real. */
-function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolean; markdown?: boolean; children?: boolean; cold?: boolean; groupSelectors?: boolean; managedKinds?: readonly string[]; settings?: Partial<StreamSettings> } = {}) {
+function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolean; markdown?: boolean; children?: boolean; cold?: boolean; nativeSeats?: boolean; groupSelectors?: boolean; managedKinds?: readonly string[]; settings?: Partial<StreamSettings> } = {}) {
   const source = cell(new Map<string, SourceNode>())
   let sessionId = 'single-clock-session'
   type WireEntry = EntryBaselineWindow['entries'][number]
@@ -300,7 +300,9 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
     ? createElement(MarkdownDelegateProvider, { openFile: extras.openFile,
       children: createElement(MarkdownText, { text, streaming: running, labels }) }) : text
   let entries: readonly Entry[] = []
+  const nodeReads = vi.fn()
   const useChatNode = ((key: string, selector: (node: SourceNode | undefined) => unknown = value => value) => {
+    nodeReads(key)
     return useSyncExternalStore(source.subscribe, () => selector(source.getSnapshot().get(key)), () => selector(source.getSnapshot().get(key)))
   }) as ChatFlowSlotProps['useChatNode']
   const useChatGroup = ((key: string, selector: (group: Group | undefined) => unknown = value => value) => {
@@ -347,22 +349,21 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
       }), options.children === false ? null : props.children)
   }
   const WrappedNode = (props: ProbeOwner) => {
-    const enabled = useSyncExternalStore(settings.subscribe, () => preferences.getSnapshot().enabled, () => preferences.getSnapshot().enabled)
-    const takeover = useSyncExternalStore(settings.subscribe, () => ready.getSnapshot(), () => ready.getSnapshot())
     const playback = useSessionPlayback()
-    return !enabled || !takeover || playback === null
+    return playback === null
       ? createElement(NodeInner, props)
       : createElement(SessionPlaybackNode, { Inner: NodeInner, owner: props as never })
   }
   let NodeRenderer: ComponentType<ProbeOwner> = WrappedNode
   function Seat({ flow, nodeKey, groupPart }: { flow: ChatFlowSlotProps; nodeKey: string; groupPart?: string | undefined }) {
     const node = flow.useChatNode(nodeKey, value => value)
-    return node === undefined ? null : createElement(NodeRenderer, {
+    const rendered = node === undefined ? null : createElement(NodeRenderer, {
       node, groupPart, sessionId: flow.sessionId, useDisclosure, useGroupAction: flow.useGroupAction,
       renderSlot: flow.renderSlot, renderFactorySlot: flow.renderFactorySlot, t: flow.t,
       openFile: flow.openFile, forkAt: flow.forkAt, loadImage: flow.loadImage, inspectCall: undefined,
       useTurnData: () => undefined, children: child,
     } as unknown as ProbeOwner)
+    return options.nativeSeats ? createElement('div', { 'data-slot': 'conversation.chat.node', 'data-seat': nodeKey }, rendered) : rendered
   }
   function GroupSeat({ flow, groupKey }: { flow: ChatFlowSlotProps; groupKey: string }) {
     const [expanded, setExpanded] = useState(true)
@@ -405,19 +406,20 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
   const managedNodeKinds = new Set(options.managedKinds ?? ['assistant-step', 'tool-call'])
   const tree = () => {
     const flow = FlowRenderer === undefined
-      ? createElement(SessionPlaybackFlow, { Inner: FlowInner, props: props(), settings, managedNodeKinds })
+      ? createElement(SessionPlaybackFlow, { Inner: FlowInner, props: props(), settings, managedNodeKinds,
+        readGroup: (_sessionId: string, key: string) => groupSource.getSnapshot().get(key) })
       : createElement(FlowRenderer, props())
     return options.strict ? createElement(StrictMode, null, flow) : flow
   }
   return {
-    tree, props, preferences, ready, seenNodes, seenFlows, mounts, slot, t, extras, FlowInner, NodeInner, sessions, lookup,
+    tree, props, preferences, ready, seenNodes, seenFlows, mounts, slot, t, extras, FlowInner, NodeInner, sessions, lookup, nodeReads,
     playback: () => currentPlayback,
     replaceBuilder() {
       builder = { get: lookup }
       chat.nodes = builder
     },
     set(values: SourceNode[], nextEntries: readonly Entry[] = values.map(node => entry(node.key)),
-      kind: EntryBaselineWindow['change']['kind'] = 'append') {
+      kind: EntryBaselineWindow['change']['kind'] = 'append', deferNodes = false) {
       const window = windowFor(sessionId)
       const previous = window.eventSource.getSnapshot()
       const additions = kind === 'replace' ? wireEvents(values, []) : wireEvents(values, window.nodes)
@@ -428,9 +430,10 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
       window.eventSource.set({ entries: next, revision: previous.revision + 1,
         change: { kind, entries: kind === 'settle-assistant' ? [] : additions } })
       entries = nextEntries
-      source.set(new Map(values.map(node => [node.key, node])))
+      if (!deferNodes) source.set(new Map(values.map(node => [node.key, node])))
     },
-    retire(attemptId: string, node: SourceNode, values: SourceNode[] = [node]) {
+    publishNodes() { source.set(new Map(windowFor(sessionId).nodes.map(node => [node.key, node]))) },
+    retire(attemptId: string, node: SourceNode, values: SourceNode[] = [node], kind: 'append' | 'settle-assistant' = 'settle-assistant') {
       if (node.kind !== 'assistant-step') throw new Error('expected durable Assistant')
       const assistantNode = node as AssistantOwner['node']
       const window = windowFor(sessionId)
@@ -441,9 +444,10 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
         data: { turn: assistantNode.data.turn, step: assistantNode.data.step, message: { content: assistantNode.data.blocks.map(block => ({
           type: block.kind, ...('text' in block ? { text: block.text } : {}),
         })) } } } }
-      const retained = previous.entries.filter(entry => (entry.event.data as { attemptId?: string }).attemptId !== attemptId)
+      const retained = kind === 'append' ? previous.entries
+        : previous.entries.filter(entry => (entry.event.data as { attemptId?: string }).attemptId !== attemptId)
       window.eventSource.set({ entries: [...retained, durable], revision: previous.revision + 1,
-        change: { kind: 'settle-assistant', attemptId, entry: durable } })
+        change: kind === 'append' ? { kind, entries: [durable] } : { kind, attemptId, entry: durable } })
       window.nodes = values
       window.seats = values.map(value => entry(value.key))
       entries = window.seats
@@ -493,11 +497,54 @@ describe('session playback injected into the official flow and keyed renderers',
     f.set(history, history.map(node => entry(node.key)), 'replace')
     const register = vi.spyOn(PlaybackScope.prototype, 'register')
     const upsert = vi.spyOn(SessionPlayback.prototype, 'upsert')
+    const blocks = vi.spyOn(PlaybackScope.prototype, 'blocks')
+    const follow = vi.spyOn(followHost, 'FollowHost')
     const view = render(f.tree())
     expect(view.container.querySelectorAll('article[data-node]')).toHaveLength(history.length)
     expect(text(view.container, 'assistant:1')).toBe(`long cached answer 0 `.repeat(40))
     expect(register).not.toHaveBeenCalled()
     expect(upsert).not.toHaveBeenCalled()
+    expect(blocks).not.toHaveBeenCalled()
+    expect(follow).not.toHaveBeenCalled()
+    expect((f.playback()!.playback as unknown as { sourceListeners: Map<string, unknown> }).sourceListeners.size).toBe(0)
+    expect(f.nodeReads).toHaveBeenCalledTimes(history.length)
+    expect(row(view.container, 'assistant:1')?.parentElement?.tagName).toBe('MAIN')
+  })
+
+  it('shows static groups without observing their members or consulting playback', () => {
+    const f = fixture({ groupSelectors: true })
+    const history = Array.from({ length: 100 }, (_, index) => assistant(`assistant:${index + 1}`,
+      `cached process ${index}`, { closed: true }))
+    f.group('process:history', history.map(node => node.key), { closed: true })
+    f.set(history, [{ kind: 'group', key: 'process:history' } as Entry], 'replace')
+    const register = vi.spyOn(PlaybackScope.prototype, 'register')
+    const blocks = vi.spyOn(PlaybackScope.prototype, 'blocks')
+    const follow = vi.spyOn(followHost, 'FollowHost')
+    const view = render(f.tree())
+    expect(view.container.querySelectorAll('article[data-node]')).toHaveLength(history.length)
+    expect(register).not.toHaveBeenCalled()
+    expect(blocks).not.toHaveBeenCalled()
+    expect((f.playback()!.playback as unknown as { sourceListeners: Map<string, unknown> }).sourceListeners.size).toBe(0)
+    expect(follow).not.toHaveBeenCalled()
+    expect(f.nodeReads).toHaveBeenCalledTimes(history.length)
+    expect(view.container.querySelector('[data-group="process:history"]')).not.toBeNull()
+  })
+
+  it('admits a live member published later into an existing open historical group', async () => {
+    const f = fixture()
+    const old = assistant('assistant:1', 'already visible', { closed: true })
+    const entries = [{ kind: 'group', key: 'process:1' } as Entry]
+    f.group('process:1', [old.key], { closed: false })
+    f.set([old], entries, 'replace')
+    const view = render(f.tree())
+    const answer = 'live member arrives after the raw source '.repeat(12)
+    const next = assistant('assistant:2', answer, { status: 'running' })
+    await act(async () => { f.set([old, next], entries, 'append', true) })
+    await act(async () => { f.publishNodes(); f.group('process:1', [old.key, next.key]) })
+    expect(text(view.container, old.key)).toBe('already visible')
+    await until(() => (text(view.container, next.key)?.length ?? 0) > 0)
+    expect(text(view.container, next.key)!.length).toBeLessThan(answer.length)
+    await until(() => text(view.container, next.key) === answer)
   })
 
   it.each(['image', 'other'] as const)('keeps live %s blocks behind the unsealed text that precedes them', async (kind: 'image' | 'other') => {
@@ -521,6 +568,7 @@ describe('session playback injected into the official flow and keyed renderers',
   })
 
   it.each(['expanded', 'collapsed'] as const)('retains a manually %s reasoning disclosure when a history row starts streaming', async (state: 'expanded' | 'collapsed') => {
+    const follow = vi.spyOn(followHost, 'FollowHost')
     const f = fixture({ expanded: true })
     const view = render(f.tree())
     const key = 'assistant:1'
@@ -528,6 +576,7 @@ describe('session playback injected into the official flow and keyed renderers',
     const makeNode = (textValue: string) => assistant(key, '', { status: 'running',
       blocks: [{ kind: 'reasoning', text: textValue }], sealed: [false] })
     await act(async () => { f.set([makeNode(original)], [entry(key)], 'replace'); view.rerender(f.tree()) })
+    expect(follow).not.toHaveBeenCalled()
     const toggle = view.getByRole('button', { name: `toggle ${key}` })
     if (state === 'collapsed') fireEvent.click(toggle)
     else { fireEvent.click(toggle); fireEvent.click(toggle) }
@@ -538,6 +587,41 @@ describe('session playback injected into the official flow and keyed renderers',
     expect(row(view.container, key)).toBe(article)
     expect(view.getByRole('button', { name: `toggle ${key}` })).toBe(toggle)
     expect(article.querySelector('[data-block="0"]')?.hasAttribute('hidden')).toBe(state === 'collapsed')
+  })
+
+  it('preserves a live official reasoning row and manual disclosure across playback toggles', async () => {
+    const f = fixture({ expanded: true, settings: { thinkAutoExpand: false } })
+    const view = render(f.tree())
+    const key = 'assistant:1'
+    const answer = 'manual disclosure belongs to the native row '.repeat(20)
+    await act(async () => {
+      f.set([assistant(key, '', { status: 'running', blocks: [{ kind: 'reasoning', text: answer }] })])
+      view.rerender(f.tree())
+    })
+    await until(() => (text(view.container, key)?.length ?? 0) > 0)
+    const article = row(view.container, key)!
+    const toggle = view.getByRole('button', { name: `toggle ${key}` })
+    fireEvent.click(toggle)
+    fireEvent.click(toggle)
+    expect(article.querySelector('[data-block="0"]')?.hasAttribute('hidden')).toBe(false)
+    for (const enabled of [false, true]) {
+      await act(async () => { f.preferences.set({ ...f.preferences.getSnapshot(), enabled }) })
+      expect(row(view.container, key)).toBe(article)
+      expect(view.getByRole('button', { name: `toggle ${key}` })).toBe(toggle)
+      expect(article.querySelector('[data-block="0"]')?.hasAttribute('hidden')).toBe(false)
+    }
+  })
+
+  it('keeps a settled historical assistant native when its step receives a new tool', async () => {
+    const f = fixture()
+    const old = assistant('assistant:1', 'already displayed', { closed: true })
+    f.set([old], undefined, 'replace')
+    const view = render(f.tree())
+    const article = row(view.container, old.key)!
+    await act(async () => { f.set([old, tool('tool:1')]); view.rerender(f.tree()) })
+    expect(row(view.container, old.key)).toBe(article)
+    expect(article.parentElement?.tagName).toBe('MAIN')
+    expect(f.mounts.filter(key => key === old.key)).toHaveLength(1)
   })
 
   it('preserves the process-group disclosure state when smoothing is disabled and re-enabled', async () => {
@@ -561,6 +645,24 @@ describe('session playback injected into the official flow and keyed renderers',
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
   })
 
+  it('keeps an unadmitted native slot empty until its assistant can enter', async () => {
+    const f = fixture({ nativeSeats: true })
+    const view = render(f.tree())
+    const head = (sealed: boolean) => assistant('assistant:1', 'unsealed earlier reply', {
+      status: sealed ? 'settled' : 'running', sealed: [sealed],
+    })
+    const following = assistant('assistant:2', 'queued reply '.repeat(30))
+    await act(async () => { f.set([head(false), following]); view.rerender(f.tree()) })
+    const seat = view.container.querySelector('[data-seat="assistant:2"]')!
+    expect(seat.matches(':empty')).toBe(true)
+    await until(() => text(view.container, 'assistant:1') === 'unsealed earlier reply')
+    expect(seat.matches(':empty')).toBe(true)
+    await act(async () => { f.set([head(true), following]); view.rerender(f.tree()) })
+    await until(() => row(view.container, following.key) !== null)
+    expect(view.container.querySelector('[data-seat="assistant:2"]')).toBe(seat)
+    expect(seat.matches(':empty')).toBe(false)
+  })
+
   it('keeps native Flow mounted and skips playback sources while the feature is disabled', () => {
     const f = fixture({ settings: { enabled: false } })
     const history = Array.from({ length: 60 }, (_, index) => assistant(`assistant:${index + 1}`,
@@ -578,7 +680,9 @@ describe('session playback injected into the official flow and keyed renderers',
   it('keeps live atomic payload updates behind the native presentation and DOM text barriers without re-registering', async () => {
     type HostProps = Parameters<typeof followHost.FollowHost>[0]
     const gates = new Map<string, HostProps>()
+    const NativeFollowHost = followHost.FollowHost
     vi.spyOn(followHost, 'FollowHost').mockImplementation((props: HostProps) => {
+      if (props.externalHost) return createElement(NativeFollowHost, props)
       const child = props.children as ReactElement<{ node?: SourceNode }>
       const key = child.props.node?.key
       if (key !== undefined && props.onEntranceSettled !== undefined) gates.set(key, props)
@@ -1697,6 +1801,27 @@ describe('session playback injected into the official flow and keyed renderers',
     expect(text(view.container, 'assistant:1')!.length).toBeLessThan(latest.length)
   })
 
+  it.each([false, true])('shows an entry-time reply in full when first mounted at settlement without another chunk (append first: %s)', async (appendFirst: boolean) => {
+    const f = fixture()
+    const answer = 'already visible before entering this conversation '.repeat(16)
+    const official = retiringAssistant(answer)
+    const live = official.node()
+    // The running row may be folded or outside the currently mounted seats.
+    // It has no renderer identity cache to hide an incomplete baseline handoff.
+    f.set([live], [], 'replace')
+    const view = render(f.tree())
+    expect(row(view.container, live.key)).toBeNull()
+    const durable = official.settle()
+    if (appendFirst) {
+      await act(async () => { f.retire('retiring-attempt', durable, [durable], 'append'); view.rerender(f.tree()) })
+      expect(text(view.container, live.key)).toBe(answer)
+    }
+    await act(async () => { f.retire('retiring-attempt', durable); view.rerender(f.tree()) })
+    expect(text(view.container, live.key)).toBe(answer)
+    await paint(8)
+    expect(text(view.container, live.key)).toBe(answer)
+  })
+
   it.each(['complete', 'prefix'] as const)('preserves %s playback through actual official attempt retirement and durable settlement', async (progress: 'complete' | 'prefix') => {
     const f = fixture({ settings: {  } })
     const view = render(f.tree())
@@ -2092,9 +2217,11 @@ describe('session playback injected into the official flow and keyed renderers',
   it('keeps atomic entrance gated until acknowledgement without reviving a retired entrance', async () => {
     type HostProps = Parameters<typeof followHost.FollowHost>[0]
     const gates = new Map<string, HostProps>()
+    const NativeFollowHost = followHost.FollowHost
     // This tests the real playback-to-FollowHost acknowledgement contract. The
     // geometric follower is replaced only so its completion signal is controlled.
     vi.spyOn(followHost, 'FollowHost').mockImplementation((props: HostProps) => {
+      if (props.externalHost) return createElement(NativeFollowHost, props)
       const child = props.children as ReactElement<{ node?: SourceNode }>
       const key = child.props.node?.key
       if (key !== undefined && props.onEntranceSettled !== undefined) gates.set(key, props)
