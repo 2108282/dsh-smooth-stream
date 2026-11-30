@@ -17,7 +17,7 @@ import { installEntryBaselineSource, type EntryBaselineBinding, type EntryBaseli
 import * as followHost from '../src/client/FollowHost.tsx'
 import type { SettingsSource } from '../src/client/flowPresentationAdapter.tsx'
 import { apply, inject } from '../src/client/index.ts'
-import { visibleReasoningText } from '../src/client/reasoningPlayback.ts'
+import { reasoningSummary, visibleReasoningText } from '../src/client/reasoningPlayback.ts'
 import { DEFAULT_STREAM_SETTINGS, type StreamSettings } from '../src/settings.ts'
 import { STREAM_ORDER_DATA_KEY, streamOrderDefinition, type StreamOrderData } from '../src/client/streamOrder.ts'
 
@@ -322,7 +322,7 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
     const body = disclosure.expanded ? props.renderSlot('conversation.chat.reasoning.body', {
       rawText: text, text: displayText, running,
     }) : null
-    const summary = displayText.split(/\r?\n/, 1)[0] ?? ''
+    const summary = reasoningSummary(displayText, running).text
     return createElement('section', null,
       createElement('button', { onClick: disclosure.toggle, 'aria-label': `toggle ${props.node.key}` }, props.t('message.think')),
       createElement('div', { 'data-block': index, hidden: !disclosure.expanded }, disclosure.expanded ? body : summary))
@@ -1220,7 +1220,7 @@ describe('session playback injected into the official flow and keyed renderers',
 
   it.each([
     ['text', 'file'], ['reasoning', 'file'], ['text', 'reference'], ['reasoning', 'reference'],
-  ] as const)('reparses a real %s Markdown %s link without replay and still paces a new suffix', async (kind: 'text' | 'reasoning', link: 'file' | 'reference') => {
+  ] as const)('reparses a real %s Markdown %s link and respects native reasoning ownership for a new suffix', async (kind: 'text' | 'reasoning', link: 'file' | 'reference') => {
     const f = fixture({ markdown: true, children: false, expanded: true, settings: { thinkAutoExpand: false } })
     const view = render(f.tree())
     const answer = link === 'file' ? 'read [source](</tmp/source.ts>)'
@@ -1234,7 +1234,8 @@ describe('session playback injected into the official flow and keyed renderers',
     await publish('running')
     await paint(240)
     const first = row(view.container, 'assistant:1')!
-    expect(first.querySelector(selector)).toBeNull()
+    if (kind === 'text' || link === 'file') expect(first.querySelector(selector)).toBeNull()
+    else expect(first.querySelector(selector)?.textContent).toBe('source')
     if (link === 'reference') expect(text(view.container, 'assistant:1')).toContain(kind === 'reasoning' ? 'third paragraph' : '[source][ref]')
     await publish('settled')
     expect(row(view.container, 'assistant:1')).toBe(first)
@@ -1243,11 +1244,12 @@ describe('session playback injected into the official flow and keyed renderers',
     const suffix = 'new suffix continues streaming '.repeat(10)
     await publish('running', suffix)
     expect(text(view.container, 'assistant:1')).toContain('source')
-    expect(text(view.container, 'assistant:1', 1) ?? '').toBe('')
+    expect(text(view.container, 'assistant:1', 1) ?? '').toBe(kind === 'reasoning' ? suffix.trimEnd() : '')
     await paint(4)
     const newPrefix = text(view.container, 'assistant:1', 1) ?? ''
     expect(newPrefix.length).toBeGreaterThan(0)
-    expect(newPrefix.length).toBeLessThan(suffix.length)
+    if (kind === 'text') expect(newPrefix.length).toBeLessThan(suffix.trimEnd().length)
+    else expect(newPrefix).toBe(suffix.trimEnd())
     expect(suffix.startsWith(newPrefix)).toBe(true)
     await until(() => text(view.container, 'assistant:1', 1) === suffix.trimEnd())
     await publish('settled', suffix)
@@ -1340,6 +1342,201 @@ describe('session playback injected into the official flow and keyed renderers',
     expectCompleteNativeOutput()
   })
 
+  it('replaces a running paragraph preview without waiting for the previous summary animation', async () => {
+    const f = fixture({ expanded: false, settings: { thinkAutoExpand: false } })
+    const view = render(f.tree())
+    const first = `A ${'first paragraph heading '.repeat(80)}`
+    const second = `B ${'second paragraph heading '.repeat(80)}`
+    const publish = async (value: string) => act(async () => {
+      f.set([assistant('assistant:1', '', { status: 'running', sealed: [false], blocks: [{ kind: 'reasoning', text: value }] })])
+      view.rerender(f.tree())
+    })
+    await publish(first)
+    await paint(3)
+    expect(text(view.container, 'assistant:1') ?? '').toBe('')
+    await publish(`${first}\n`)
+    await paint(8)
+    const prefix = text(view.container, 'assistant:1')!
+    expect(prefix.length).toBeGreaterThan(0)
+    expect(prefix.length).toBeLessThan(first.length)
+    expect(first.startsWith(prefix)).toBe(true)
+    await publish(`${first}\nsecond line in the same paragraph\nthird line`)
+    expect(text(view.container, 'assistant:1')).toBe(prefix)
+    await publish(`${first}\nsecond line in the same paragraph\nthird line\n\n${second}`)
+    expect(text(view.container, 'assistant:1')).toBe(prefix)
+    await publish(`${first}\nsecond line in the same paragraph\nthird line\n\n${second}\n`)
+    expect(text(view.container, 'assistant:1') ?? '').toBe('')
+    await paint(3)
+    const replacement = text(view.container, 'assistant:1')!
+    expect(replacement.length).toBeGreaterThan(0)
+    expect(replacement.length).toBeLessThan(second.length)
+    expect(second.startsWith(replacement)).toBe(true)
+    expect(replacement).not.toContain('A ')
+  })
+
+  it.each(['block-end', 'response', 'settlement'] as const)('immediately restores the complete original first line at reasoning %s', async (completion: 'block-end' | 'response' | 'settlement') => {
+    const f = fixture({ expanded: false, settings: { thinkAutoExpand: false } })
+    const view = render(f.tree())
+    const first = `Original ${'complete heading '.repeat(50)}`.trimEnd()
+    const latest = `Latest ${'paragraph heading '.repeat(80)}`.trimEnd()
+    const reasoning = `${first}\n\n${latest}\nbody`
+    await act(async () => {
+      f.set([assistant('assistant:1', '', { status: 'running', sealed: [false], blocks: [{ kind: 'reasoning', text: reasoning }] })])
+      view.rerender(f.tree())
+    })
+    await paint(8)
+    const prefix = text(view.container, 'assistant:1')!
+    expect(prefix.length).toBeGreaterThan(0)
+    expect(prefix.length).toBeLessThan(latest.length)
+    expect(latest.startsWith(prefix)).toBe(true)
+    await act(async () => {
+      const blocks: AssistantBlock[] = [{ kind: 'reasoning', text: reasoning }]
+      if (completion === 'response') blocks.push({ kind: 'text', text: 'response continues streaming '.repeat(20) })
+      f.set([assistant('assistant:1', '', { status: completion === 'settlement' ? 'settled' : 'running',
+        sealed: completion === 'response' ? [true, false] : [true], blocks })])
+      view.rerender(f.tree())
+    })
+    expect(text(view.container, 'assistant:1')).toBe(first)
+    if (completion !== 'response') expect(frames.size).toBe(0)
+    await paint(3)
+    expect(text(view.container, 'assistant:1')).toBe(first)
+    if (completion === 'block-end') expect(row(view.container, 'assistant:1')?.getAttribute('data-status')).toBe('running')
+  })
+
+  it('shows existing and future reasoning text natively after a manual expansion', async () => {
+    const f = fixture({ expanded: false, settings: { thinkAutoExpand: false } })
+    const view = render(f.tree())
+    const reasoning = `Heading\n\n${'existing reasoning body '.repeat(80)}`
+    const publish = async (value: string) => act(async () => {
+      f.set([assistant('assistant:1', '', { status: 'running', sealed: [false], blocks: [{ kind: 'reasoning', text: value }] })])
+      view.rerender(f.tree())
+    })
+    await publish(reasoning)
+    await until(() => view.queryByRole('button', { name: 'toggle assistant:1' }) !== null)
+    fireEvent.click(view.getByRole('button', { name: 'toggle assistant:1' }))
+    expect(text(view.container, 'assistant:1')).toBe(reasoning)
+    const appended = `${reasoning}${' newly generated reasoning '.repeat(40)}`
+    await publish(appended)
+    expect(text(view.container, 'assistant:1')).toBe(appended)
+    expect(f.slot).toHaveBeenLastCalledWith('conversation.chat.reasoning.body', expect.objectContaining({ rawText: appended, text: appended }))
+  })
+
+  it.each([true, false])('keeps an initially expanded reasoning body native with thinkAutoExpand=%s', async (thinkAutoExpand: boolean) => {
+    const f = fixture({ expanded: true, settings: { thinkAutoExpand } })
+    const view = render(f.tree())
+    const reasoning = 'reasoning already opened by the native disclosure '.repeat(80)
+    const publish = async (value: string) => act(async () => {
+      f.set([assistant('assistant:1', '', { status: 'running', sealed: [false], blocks: [{ kind: 'reasoning', text: value }] })])
+      view.rerender(f.tree())
+    })
+    await publish(reasoning)
+    await until(() => view.queryByRole('button', { name: 'toggle assistant:1' }) !== null)
+    expect(text(view.container, 'assistant:1')).toBe(reasoning)
+    const appended = `${reasoning}${' later native reasoning '.repeat(40)}`
+    await publish(appended)
+    expect(text(view.container, 'assistant:1')).toBe(appended)
+    expect(f.slot).toHaveBeenLastCalledWith('conversation.chat.reasoning.body', expect.objectContaining({ rawText: appended, text: appended }))
+  })
+
+  it('paces an automatically opened first batch and appended text without restarting its prefix', async () => {
+    const f = fixture({ expanded: false, settings: { thinkAutoExpand: true } })
+    const view = render(f.tree())
+    const reasoning = 'automatically streamed initial batch '.repeat(80)
+    const publish = async (value: string) => act(async () => {
+      f.set([assistant('assistant:1', '', { status: 'running', sealed: [false], blocks: [{ kind: 'reasoning', text: value }] })])
+      view.rerender(f.tree())
+    })
+    await publish(reasoning)
+    await paint(8)
+    const prefix = text(view.container, 'assistant:1')!
+    expect(prefix.length).toBeGreaterThan(0)
+    expect(prefix.length).toBeLessThan(reasoning.length)
+    const appended = `${reasoning}${' appended generation '.repeat(60)}`
+    await publish(appended)
+    expect(text(view.container, 'assistant:1')).toBe(prefix)
+    await paint(4)
+    const progressed = text(view.container, 'assistant:1')!
+    expect(progressed.startsWith(prefix)).toBe(true)
+    expect(progressed.length).toBeGreaterThan(prefix.length)
+    expect(progressed.length).toBeLessThan(appended.length)
+  })
+
+  it('hands an automatic body to native text after manual close and reopen without delaying the response', async () => {
+    const f = fixture({ expanded: false, settings: { thinkAutoExpand: true } })
+    const view = render(f.tree())
+    const reasoning = 'automatically opened reasoning before manual takeover '.repeat(80)
+    const publish = async (value: string, response?: string) => act(async () => {
+      const blocks: AssistantBlock[] = [{ kind: 'reasoning', text: value }]
+      if (response !== undefined) blocks.push({ kind: 'text', text: response })
+      f.set([assistant('assistant:1', '', { status: 'running', sealed: response === undefined ? [false] : [true, false], blocks })])
+      view.rerender(f.tree())
+    })
+    await publish(reasoning)
+    await paint(8)
+    const prefix = text(view.container, 'assistant:1')!
+    expect(prefix.length).toBeGreaterThan(0)
+    expect(prefix.length).toBeLessThan(reasoning.length)
+    const button = view.getByRole('button', { name: 'toggle assistant:1' })
+    fireEvent.click(button)
+    expect(row(view.container, 'assistant:1')?.querySelector('[data-block="0"]')?.hasAttribute('hidden')).toBe(true)
+    fireEvent.click(button)
+    expect(text(view.container, 'assistant:1')).toBe(reasoning)
+    const appended = `${reasoning}${' native subsequent reasoning '.repeat(50)}`
+    await publish(appended)
+    expect(text(view.container, 'assistant:1')).toBe(appended)
+    const response = 'response proceeds without the old reasoning backlog '.repeat(30)
+    await publish(appended, response)
+    await paint(4)
+    expect(text(view.container, 'assistant:1')).toBe(appended)
+    const responsePrefix = text(view.container, 'assistant:1', 1)!
+    expect(responsePrefix.length).toBeGreaterThan(0)
+    expect(responsePrefix.length).toBeLessThan(response.length)
+  })
+
+  it('keeps manual takeover and automatic playback independent for identical reasoning blocks', async () => {
+    const f = fixture({ expanded: false, settings: { thinkAutoExpand: true } })
+    const view = render(f.tree())
+    const shared = `Shared heading\n\n${'identical reasoning body '.repeat(80)}`
+    const publish = async (second: string) => act(async () => {
+      f.set([assistant('assistant:1', '', { status: 'running', sealed: [true, false], blocks: [
+        { kind: 'reasoning', text: shared }, { kind: 'reasoning', text: second },
+      ] })])
+      view.rerender(f.tree())
+    })
+    await publish(shared)
+    await paint(8)
+    const output = (index: number) => row(view.container, 'assistant:1')?.querySelector(`[data-block="${index}"]`)
+    expect(output(0)?.hasAttribute('hidden')).toBe(false)
+    expect(text(view.container, 'assistant:1', 1) ?? '').toBe('')
+    const firstPrefix = text(view.container, 'assistant:1')!
+    expect(firstPrefix.length).toBeGreaterThan(0)
+    expect(firstPrefix.length).toBeLessThan(shared.length)
+    fireEvent.click(view.getAllByRole('button', { name: 'toggle assistant:1' })[0]!)
+    expect(output(0)?.hasAttribute('hidden')).toBe(true)
+    fireEvent.click(view.getAllByRole('button', { name: 'toggle assistant:1' })[0]!)
+    expect(output(0)?.hasAttribute('hidden')).toBe(false)
+    expect(text(view.container, 'assistant:1')).toBe(shared)
+    await paint(4)
+    expect(output(1)?.hasAttribute('hidden')).toBe(false)
+    const secondPrefix = text(view.container, 'assistant:1', 1)!
+    expect(secondPrefix.length).toBeGreaterThan(0)
+    expect(secondPrefix.length).toBeLessThan(shared.length)
+    const appended = `${shared}${' only the automatic second block receives more text '.repeat(40)}`
+    await publish(appended)
+    expect(text(view.container, 'assistant:1')).toBe(shared)
+    expect(text(view.container, 'assistant:1', 1)).toBe(secondPrefix)
+    await paint(4)
+    expect(text(view.container, 'assistant:1', 1)!.startsWith(secondPrefix)).toBe(true)
+    expect(text(view.container, 'assistant:1', 1)!.length).toBeGreaterThan(secondPrefix.length)
+    expect(text(view.container, 'assistant:1', 1)!.length).toBeLessThan(appended.length)
+    fireEvent.click(view.getAllByRole('button', { name: 'toggle assistant:1' })[1]!)
+    expect(output(0)?.hasAttribute('hidden')).toBe(false)
+    expect(output(1)?.hasAttribute('hidden')).toBe(true)
+    fireEvent.click(view.getAllByRole('button', { name: 'toggle assistant:1' })[1]!)
+    expect(text(view.container, 'assistant:1', 1)).toBe(appended)
+    expect(text(view.container, 'assistant:1')).toBe(shared)
+  })
+
   it.each([
     ['single-line', 'Thought', 'Thought'],
     ['later paragraph', 'First\n\nSecond\nmore', 'First'],
@@ -1379,7 +1576,7 @@ describe('session playback injected into the official flow and keyed renderers',
     const slotCalls = f.slot.mock.calls as unknown as readonly (readonly [string, Record<string, unknown>])[]
     const latestBody = (): Record<string, unknown> | undefined => [...slotCalls].reverse()
       .find(call => call[0] === 'conversation.chat.reasoning.body')?.[1]
-    expect(latestBody()).toMatchObject({ rawText: reasoning, text: '' })
+    expect(latestBody()).toMatchObject({ rawText: reasoning, text: 'visible reasoning' })
     expect(view.container.textContent).not.toContain('private metadata')
 
     await until(() => latestBody()?.text === 'visible reasoning')
@@ -1411,7 +1608,7 @@ describe('session playback injected into the official flow and keyed renderers',
     })
     await paint(8)
     expect(text(view.container, 'assistant:1', 1)!.length).toBeGreaterThan(seed.length)
-    expect(text(view.container, 'assistant:1', 1)!.length).toBeLessThan(thinking.length)
+    expect(text(view.container, 'assistant:1', 1)).toBe(thinking)
     fireEvent.click(view.getByRole('button', { name: 'toggle assistant:1' }))
     await until(() => text(view.container, 'assistant:1', 2) === 'final answer')
     expect(row(view.container, 'assistant:1')?.querySelector('[data-block="1"]')?.hasAttribute('hidden')).toBe(true)
@@ -1551,10 +1748,8 @@ describe('session playback injected into the official flow and keyed renderers',
       ] }), tool('tool:1')], [entry('assistant:1', 'response'), { kind: 'group', key: 'process:1' } as Entry])
       view.rerender(f.tree())
     })
-    let paced = false
     await until(() => text(view.container, 'assistant:1', 1, 'response') === response, () => {
       const visible = text(view.container, 'assistant:1', 0, 'reasoning') ?? ''
-      paced ||= visible.length > 0 && visible.length < summary.length
       if (visible !== summary) {
         expect(text(view.container, 'assistant:1', 1, 'response') ?? '').toBe('')
       }
@@ -1563,7 +1758,7 @@ describe('session playback injected into the official flow and keyed renderers',
         expect(row(view.container, 'tool:1')).not.toBeNull()
       }
     })
-    expect(paced).toBe(true)
+    expect(text(view.container, 'assistant:1', 0, 'reasoning')).toBe(summary)
     expect(view.container.querySelector('[data-group="process:1"]')).not.toBeNull()
     // The response seat precedes the group in React's tree and may mount in
     // the same commit as the tool. The per-frame assertions above enforce
@@ -1572,7 +1767,7 @@ describe('session playback injected into the official flow and keyed renderers',
     expect(f.mounts.filter(key => key === 'tool:1')).toHaveLength(1)
   })
 
-  it('paces a first long reasoning block and keeps the native disclosures of two blocks independent', async () => {
+  it('shows completed summaries immediately and keeps manual ownership of two reasoning blocks independent', async () => {
     const f = fixture({ expanded: false, settings: { thinkAutoExpand: false } })
     const view = render(f.tree())
     const first = `${'first independent reasoning '.repeat(16)}\n\nfirst body continuation`
@@ -1584,20 +1779,16 @@ describe('session playback injected into the official flow and keyed renderers',
       view.rerender(f.tree())
     })
     await paint(8)
-    const firstPrefix = text(view.container, 'assistant:1')!
-    expect(firstPrefix.length).toBeGreaterThan(0)
-    expect(firstPrefix.length).toBeLessThan(first.length)
-    expect(text(view.container, 'assistant:1', 1) ?? '').toBe('')
+    expect(text(view.container, 'assistant:1')).toBe(first.split('\n')[0])
+    expect(text(view.container, 'assistant:1', 1)).toBe(second.split('\n')[0])
     await until(() => view.getAllByRole('button', { name: 'toggle assistant:1' }).length === 2)
     fireEvent.click(view.getAllByRole('button', { name: 'toggle assistant:1' })[1]!)
-    await until(() => (text(view.container, 'assistant:1', 1) ?? '').length > 0)
-    const secondPrefix = text(view.container, 'assistant:1', 1)!
-    expect(secondPrefix.length).toBeLessThan(second.length)
+    expect(text(view.container, 'assistant:1', 1)).toBe(second)
     expect(row(view.container, 'assistant:1')?.querySelector('[data-block="0"]')?.hasAttribute('hidden')).toBe(true)
     expect(row(view.container, 'assistant:1')?.querySelector('[data-block="1"]')?.hasAttribute('hidden')).toBe(false)
     fireEvent.click(view.getAllByRole('button', { name: 'toggle assistant:1' })[0]!)
     expect(text(view.container, 'assistant:1')).toBe(first)
-    expect(text(view.container, 'assistant:1', 1)).toBe(secondPrefix)
+    expect(text(view.container, 'assistant:1', 1)).toBe(second)
     expect(row(view.container, 'assistant:1')?.querySelector('[data-block="0"]')?.hasAttribute('hidden')).toBe(false)
     expect(row(view.container, 'assistant:1')?.querySelector('[data-block="1"]')?.hasAttribute('hidden')).toBe(false)
     fireEvent.click(view.getAllByRole('button', { name: 'toggle assistant:1' })[1]!)
@@ -1996,7 +2187,7 @@ describe('session playback injected into the official flow and keyed renderers',
     await paint(5)
     const displayed = text(view.container, 'assistant:1', 1)!
     expect(displayed.length).toBeGreaterThan(seed.length)
-    expect(displayed.length).toBeLessThan(reasoning.length)
+    expect(displayed).toBe(reasoning)
     const last = f.seenNodes.at(-1)!
     expect(last.t).toBe(f.t)
     expect(last.openFile).toBe(f.extras.openFile)

@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
-import { DisclosureRow } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { DisclosureRow, ReferenceChip, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { StrictMode, useRef, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SessionPlayback, type PlaybackSegment } from '../src/client/sessionPlayback.ts'
@@ -1139,6 +1139,221 @@ describe('usePlaybackDomText', () => {
     view.rerender(<Probe playback={playback}><button onClick={click}>Open details</button><span>live</span></Probe>)
     await settle()
     expect(view.getByRole('button', { name: 'Open details' })).toBeTruthy()
+  })
+
+  it('paces context source names verbatim while keeping the native title and disclosure interaction', async () => {
+    const playback = engine()
+    const upsert = vi.spyOn(playback, 'upsert')
+    const toggle = vi.fn()
+    const source = 'runtime-context'
+    const view = render(<Probe playback={playback}>
+      <DisclosureRow icon={null} title="上下文注入" open={false} expandable expandOnRowClick onToggle={toggle}
+        collapsedContent={<><span aria-hidden>·</span><span data-context-source>{source}</span>
+          <span data-context-summary>AGENTS.md</span></>}>
+        <pre>folded model-facing text</pre>
+      </DisclosureRow>
+    </Probe>)
+    await settle()
+    const row = view.container.querySelector<HTMLElement>('[data-disclosure-row]')!
+    const sourceElement = view.container.querySelector('[data-context-source]')!
+    const text = sourceElement.firstChild
+    expect(row.textContent).toBe('上下文注入·')
+    expect(registered(upsert).map(segment => [segment.text, segment.baselineChars])).toEqual([
+      ['上下文注入', 5], [source, undefined], ['AGENTS.md', undefined],
+    ])
+    expect(view.container.querySelector('pre')).toBeNull()
+    await paint()
+    expect(sourceElement.textContent).toBe('r')
+    expect(sourceElement.firstChild).toBe(text)
+    fireEvent.click(row)
+    fireEvent.keyDown(row, { key: 'Enter' })
+    expect(toggle).toHaveBeenCalledTimes(2)
+    expect(row.getAttribute('role')).toBe('button')
+    expect(row.getAttribute('tabindex')).toBe('0')
+    expect(row.getAttribute('aria-expanded')).toBe('false')
+    await paint(100)
+    expect(sourceElement.textContent).toBe(source)
+    expect(view.container.querySelector('[data-context-summary]')!.textContent).toBe('AGENTS.md')
+  })
+
+  it('paces only the visible system source summary and leaves the prompt title native', async () => {
+    const playback = engine()
+    const upsert = vi.spyOn(playback, 'upsert')
+    const summary = 'runtime-context, workspace instructions'
+    const view = render(<Probe playback={playback}>
+      <DisclosureRow icon={null} title="系统提示更新" open={false} expandable expandOnRowClick onToggle={() => {}}
+        collapsedContent={<span data-system-sources>{summary}</span>}>
+        <div data-system-prompt-body><pre>{'hidden prompt'.repeat(100)}</pre></div>
+      </DisclosureRow>
+      <span hidden>hidden source</span><span aria-hidden="true">decoration</span>
+    </Probe>)
+    await settle()
+    expect(registered(upsert).map(segment => [segment.text, segment.baselineChars])).toEqual([
+      ['系统提示更新', 6], [summary, undefined],
+    ])
+    expect(view.container.querySelector('[data-disclosure-row]')!.textContent).toBe('系统提示更新')
+    await paint()
+    expect(view.container.querySelector('[data-system-sources]')!.textContent).toBe('r')
+    await paint(100)
+    expect(view.container.querySelector('[data-system-sources]')!.textContent).toBe(summary)
+  })
+
+  it('keeps command titles and shimmer copies native while pacing the exact visible summary', async () => {
+    const playback = engine()
+    const upsert = vi.spyOn(playback, 'upsert')
+    const summary = '第一行\n第二行 😀'
+    const view = render(<Probe playback={playback}>
+      <div data-state="running">
+        <span style={{ position: 'absolute', clip: 'rect(0px, 0px, 0px, 0px)', width: 1, height: 1, overflow: 'hidden' }}>正在执行</span>
+        <DisclosureRow icon={null} title="/compact" open={false} expandable running expandOnRowClick onToggle={() => {}}
+          collapsedContent={<span><TextShimmer>{summary}</TextShimmer></span>}>
+          <pre>{summary}</pre>
+        </DisclosureRow>
+      </div>
+    </Probe>)
+    await settle()
+    expect(registered(upsert).map(segment => [segment.text, segment.baselineChars])).toEqual([
+      ['/compact', 8], [summary, undefined],
+    ])
+    const row = view.container.querySelector('[data-disclosure-row]')!
+    expect(row.textContent).toBe('/compact')
+    expect(view.container.querySelector('pre')).toBeNull()
+    await paint()
+    expect(row.textContent).toBe('/compact第')
+    await paint(100)
+    expect(row.textContent).toBe(`/compact${summary}`)
+  })
+
+  it('paces clickable message paths and references without changing native actions or toolbar labels', async () => {
+    const playback = engine()
+    const upsert = vi.spyOn(playback, 'upsert')
+    const openPath = vi.fn()
+    const openReference = vi.fn()
+    const action = vi.fn()
+    const view = render(<Probe playback={playback}>
+      <div role="button" tabIndex={0} onClick={openPath} data-testid="path-target">
+        <span data-path-label title="/full/hidden-prefix/src/main.ts">src/main.ts</span>
+      </div>
+      <ReferenceChip appearance="file" label="AGENTS.md" title="/full/AGENTS.md" onActivate={openReference} />
+      <button onClick={action}>Copy</button>
+      <div role="toolbar"><button><span data-path-label>toolbar/path</span></button><span>Tools</span></div>
+    </Probe>)
+    await settle()
+    expect(registered(upsert).map(segment => [segment.text, segment.baselineChars])).toEqual([
+      ['src/main.ts', undefined], ['AGENTS.md', undefined], ['Copy', 4], ['toolbar/path', 12], ['Tools', 5],
+    ])
+    const path = view.getByTestId('path-target')
+    const reference = view.container.querySelector<HTMLElement>('[data-ref-chip]')!
+    expect(path.textContent).toBe('')
+    expect(reference.textContent).toBe('')
+    expect(view.getByRole('toolbar').textContent).toBe('toolbar/pathTools')
+    expect(path.querySelector('span')!.getAttribute('title')).toBe('/full/hidden-prefix/src/main.ts')
+    fireEvent.click(path)
+    fireEvent.click(reference)
+    fireEvent.click(view.getByRole('button', { name: 'Copy' }))
+    expect(openPath).toHaveBeenCalledTimes(1)
+    expect(openReference).toHaveBeenCalledTimes(1)
+    expect(action).toHaveBeenCalledTimes(1)
+    await paint()
+    expect(path.textContent).toBe('s')
+    await paint(100)
+    expect(path.textContent).toBe('src/main.ts')
+    expect(reference.textContent).toBe('AGENTS.md')
+  })
+
+  it('paces unmarked role=button text and appended targets while retaining toolbar and accessory labels', async () => {
+    const playback = engine()
+    const upsert = vi.spyOn(playback, 'upsert')
+    const click = vi.fn()
+    const view = render(<Probe playback={playback}>
+      <div role="button" tabIndex={0} onClick={click} data-testid="unmarked"><span>ab</span></div>
+      <div role="toolbar"><div role="button">Copy</div></div>
+      <DisclosureRow icon={null} title="Details" open={false} expandable expandOnRowClick onToggle={() => {}}
+        headerAccessory={<div role="button">Inspect</div>} />
+    </Probe>)
+    await settle()
+    expect(registered(upsert).map(segment => [segment.text, segment.baselineChars])).toEqual([
+      ['ab', undefined], ['Copy', 4], ['Details', 7], ['Inspect', 7],
+    ])
+    const target = view.getByTestId('unmarked')
+    expect(target.textContent).toBe('')
+    expect(view.getByRole('toolbar').textContent).toBe('Copy')
+    fireEvent.click(target)
+    expect(click).toHaveBeenCalledTimes(1)
+    await paint()
+    expect(target.textContent).toBe('a')
+    const addition = document.createElement('span')
+    addition.textContent = 'cd'
+    const tail = document.createElement('div')
+    tail.setAttribute('role', 'button')
+    tail.textContent = 'ef'
+    act(() => {
+      target.appendChild(addition)
+      view.getByTestId('card:visible').appendChild(tail)
+    })
+    await settle()
+    expect(addition.textContent).toBe('')
+    expect(tail.textContent).toBe('')
+    await paint(100)
+    expect(target.textContent).toBe('abcd')
+    expect(tail.textContent).toBe('ef')
+    expect(view.getByRole('button', { name: 'Inspect' }).textContent).toBe('Inspect')
+  })
+
+  it('observes role changes between unmarked content targets and native menu actions', async () => {
+    const playback = engine()
+    const tree = (role: string, text: string) => <Probe playback={playback}>
+      <div role={role} data-testid="changing-role">{text}</div>
+    </Probe>
+    const view = render(tree('button', 'seed'))
+    await settle()
+    const target = view.getByTestId('changing-role')
+    await paint()
+    expect(target.textContent).toBe('s')
+    // A role-only mutation must synchronously restore native action copy.
+    view.rerender(tree('menuitem', 'seed'))
+    await settle()
+    expect(target.textContent).toBe('seed')
+    expect(frames.size).toBe(0)
+    view.rerender(tree('button', 'seed'))
+    await settle()
+    expect(target.textContent).toBe('seed')
+    view.rerender(tree('button', 'seedXY'))
+    await settle()
+    expect(target.textContent).toBe('seed')
+    await paint()
+    expect(target.textContent).toBe('seedX')
+    await paint()
+    expect(target.textContent).toBe('seedXY')
+  })
+
+  it('retains content control policy for host edits, local scans and appended clickable summaries', async () => {
+    const playback = engine()
+    const tree = (source: string) => <Probe playback={playback}>
+      <DisclosureRow icon={null} title="上下文注入" open={false} expandable expandOnRowClick onToggle={() => {}}
+        collapsedContent={<span data-context-source>{source}</span>} />
+    </Probe>
+    const view = render(tree('runtime'))
+    await settle()
+    await paint(2)
+    const source = view.container.querySelector<HTMLElement>('[data-context-source]')!
+    expect(source.textContent).toBe('ru')
+    view.rerender(tree('runtime-context'))
+    await settle()
+    expect(source.textContent).toBe('ru')
+    act(() => { source.className = 'changed' })
+    await settle()
+    expect(source.textContent).toBe('ru')
+    const path = document.createElement('span')
+    path.setAttribute('data-path-label', '')
+    path.textContent = 'src/new.ts'
+    act(() => source.parentElement!.appendChild(path))
+    await settle()
+    expect(path.textContent).toBe('')
+    await paint(100)
+    expect(source.textContent).toBe('runtime-context')
+    expect(path.textContent).toBe('src/new.ts')
+    expect(view.container.querySelector('[data-disclosure-row]')!.textContent).toBe('上下文注入runtime-contextsrc/new.ts')
   })
 
   it('does not spend budget on folded details and snapshots expansion before pacing later output', async () => {

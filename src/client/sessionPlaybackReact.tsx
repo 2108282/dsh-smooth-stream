@@ -131,6 +131,7 @@ export class PlaybackScope {
   private readonly sources = new Map<string, { segments: readonly SourceSegment[]; animate: boolean; ids: readonly string[] }>()
   private readonly sourceListeners = new Map<string, Set<() => void>>()
   private readonly admittedBlocks = new Set<string>()
+  private readonly manualReasoning = new Set<string>()
   private readonly blockIdentities = new Map<string, { node: SourceNode; blocks: readonly PlaybackBlockIdentity[] }>()
   constructor(readonly baseline: EntryBaseline) {}
   isAnimated(id: string): boolean { return this.animatedSegments.has(id) }
@@ -159,6 +160,15 @@ export class PlaybackScope {
   hasDisclosureState(id: string): boolean { return this.flag(`disclosure-known:${id}`) }
   reasoningCollapsed(id: string): boolean {
     return this.hasDisclosureState(id) ? !this.flag(`expanded:${id}`) : false
+  }
+  reasoningAutoPlayback(id: string): boolean {
+    return this.preferences.thinkAutoExpand && !this.manualReasoning.has(id)
+  }
+  takeOverReasoning(id: string): void {
+    if (this.manualReasoning.has(id)) return
+    this.manualReasoning.add(id)
+    if (this.manualReasoning.size > 2048) this.manualReasoning.delete(this.manualReasoning.values().next().value!)
+    this.publish([`manual:${id}`])
   }
   private setAnimations(owner: string, ids: ReadonlySet<string>): void {
     for (const id of this.animations.get(owner) ?? []) {
@@ -415,7 +425,7 @@ function RegisteredPlaybackNodeSource({ scope, nodeKey, groupPart, order, groupK
     `hidden:${owner}`, `reasoning-hidden:${owner}`,
     ...(groupKey === undefined ? [] : [`group:${groupKey}`]),
     ...(toolControl === undefined ? [] : [toolControl]),
-    ...ids.flatMap(id => [`disclosure-known:${id}`, `expanded:${id}`]),
+    ...ids.flatMap(id => [`disclosure-known:${id}`, `expanded:${id}`, `manual:${id}`]),
   ])
   const hidden = scope.flag(`hidden:${owner}`) || (groupKey !== undefined && scope.flag(`group:${groupKey}`))
   const shape = order.join(',')
@@ -446,13 +456,17 @@ function RegisteredPlaybackNodeSource({ scope, nodeKey, groupPart, order, groupK
       const suppressed = hidden || (!scope.preferences.keepStreamOnToolCall
         && blockIdentity.seq <= toolBoundary && toolBoundary !== Infinity)
       const reasoning = block.kind === 'reasoning'
-      const reasoningRunning = reasoning && node.data.status === 'running' && index === node.data.blocks.length - 1
+      const reasoningRunning = reasoning && node.data.status === 'running'
+        && index === node.data.blocks.length - 1 && sealed[index] !== true
       const collapsed = reasoning && scope.reasoningCollapsed(id)
+      // Only plugin-controlled expansion owns paced body text. Keep it eligible
+      // while the native disclosure is opening, before its layout flag arrives.
+      const autoBody = reasoning && scope.reasoningAutoPlayback(id)
       const body: SourceSegment = { id, order: [blockIdentity.seq, ...order, index, 1],
         generation, live: segmentLive,
         ...(baseline.animate && baseline.initialText !== '' ? { baselineChars: Array.from(baseline.initialText).length } : {}),
-        text, sealed: sealed[index] === true,
-        hidden: suppressed || (reasoning && (collapsed || scope.flag(`reasoning-hidden:${owner}`))) }
+        text: reasoning && !autoBody ? '' : text, sealed: (reasoning && !autoBody) || sealed[index] === true,
+        hidden: suppressed || (reasoning && (!autoBody || scope.flag(`reasoning-hidden:${owner}`))) }
       if (!reasoning) return [body]
       const summary = reasoningSummary(text, reasoningRunning)
       const initial = reasoningSummary(baseline.initialText, reasoningRunning)
@@ -463,7 +477,8 @@ function RegisteredPlaybackNodeSource({ scope, nodeKey, groupPart, order, groupK
         generation: JSON.stringify([generation, summary.paragraph]), live: segmentLive,
         ...(baselineChars !== undefined && baselineChars > 0 ? { baselineChars } : {}),
         text: summary.text, sealed: true,
-        hidden: suppressed || (reasoning && ((scope.hasDisclosureState(id) && !collapsed) || scope.flag(`reasoning-hidden:${owner}`))) }, body]
+        hidden: suppressed || !reasoningRunning || autoBody
+          || (scope.hasDisclosureState(id) && !collapsed) || scope.flag(`reasoning-hidden:${owner}`) }, body]
     })
   }, [node, owner, shape, controlRevision, hidden, groupPart, managedKinds, scope,
     scope.preferences.thinkAutoExpand, scope.preferences.keepStreamOnToolCall, scope.baselineRevision, live])
@@ -808,20 +823,46 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
   const disclosureControls = isStatic ? EMPTY_SOURCE_IDS : node.data.blocks.flatMap((block, index) => {
     if (block.kind !== 'reasoning') return []
     const id = ids[index]!
-    return [`disclosure-known:${id}`, `expanded:${id}`]
+    return [`disclosure-known:${id}`, `expanded:${id}`, `manual:${id}`]
   })
   usePlaybackControls(scope, disclosureControls)
   const disclosed = useRef(new Map<string, string>())
   const mountedReasoning = useRef<readonly string[]>([])
+  const reasoningShape = JSON.stringify(node.data.blocks.flatMap((block, index) => block.kind === 'reasoning' ? [ids[index]!] : []))
   const officialDisclosure = owner.useDisclosure
   const reasoningPending = !isStatic && node.data.blocks.some((block, index) => block.kind === 'reasoning'
-    && live.has(ids[index]!) && scope.isAnimated(ids[index]!) && scope.playback.read(ids[index]!).pending)
+    && live.has(ids[index]!) && scope.reasoningAutoPlayback(ids[index]!)
+    && scope.isAnimated(ids[index]!) && scope.playback.read(ids[index]!).pending)
   const useDisclosure = useMemo(() => function usePlaybackDisclosure() {
     const disclosure = officialDisclosure()
     const token = useId()
     const manual = useRef(false)
     const autoOpened = useRef(false)
-    const autoExpand = !manual.current && scope.preferences.thinkAutoExpand && reasoningPending
+    const [id, setId] = useState<string>()
+    const autoExpand = !manual.current && id !== undefined && scope.reasoningAutoPlayback(id)
+      && !isStatic && scope.isAnimated(id) && scope.playback.read(id).pending
+    useLayoutEffect(() => {
+      // Each official ReasoningRow calls the same no-argument hook. Bind its
+      // stable hook token to its mounted native block, not the whole owner.
+      const previous = disclosed.current.get(token)
+      if (previous !== undefined && mountedReasoning.current.includes(previous)) return
+      const assigned = new Set(disclosed.current.values())
+      const id = mountedReasoning.current.find(key => !assigned.has(key))
+      if (id === undefined) disclosed.current.delete(token)
+      else {
+        disclosed.current.set(token, id)
+        // A disclosure already open before this plugin acts is native/manual.
+        if (manual.current || (disclosure.expanded && !autoOpened.current)) scope.takeOverReasoning(id)
+      }
+      setId(id)
+    }, [scope, token, reasoningShape, isStatic])
+    useLayoutEffect(() => () => { disclosed.current.delete(token) }, [scope, token])
+    useLayoutEffect(() => {
+      if (id === undefined) return
+      const release = scope.setFlag(`disclosure-known:${id}`, token, true)
+      const releaseExpanded = scope.setFlag(`expanded:${id}`, token, disclosure.expanded)
+      return () => { release(); releaseExpanded() }
+    }, [scope, token, id, disclosure.expanded])
     useLayoutEffect(() => {
       if (manual.current) return
       if (autoExpand && !disclosure.expanded) {
@@ -832,25 +873,21 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
         disclosure.setExpanded(false)
       }
     }, [disclosure.setExpanded, disclosure.expanded, autoExpand])
-    useLayoutEffect(() => {
-      // Each official ReasoningRow calls the same no-argument hook. Bind its
-      // stable hook token to its mounted native block, not the whole owner.
-      const assigned = new Set(disclosed.current.values())
-      const id = mountedReasoning.current.find(key => !assigned.has(key))
-      if (id === undefined) return
-      disclosed.current.set(token, id)
-      const release = scope.setFlag(`disclosure-known:${id}`, token, !autoExpand || disclosure.expanded)
-      const releaseExpanded = scope.setFlag(`expanded:${id}`, token, disclosure.expanded)
-      return () => { disclosed.current.delete(token); release(); releaseExpanded() }
-    }, [scope, token, disclosure.expanded, autoExpand])
-    return { ...disclosure,
-      setExpanded: (value: boolean) => { manual.current = true; autoOpened.current = false; disclosure.setExpanded(value) },
-      toggle: () => { manual.current = true; autoOpened.current = false; disclosure.toggle() },
+    const takeOver = () => {
+      manual.current = true
+      autoOpened.current = false
+      const id = disclosed.current.get(token)
+      if (id !== undefined) scope.takeOverReasoning(id)
     }
-  }, [officialDisclosure, ownerKey, scope, reasoningPending])
+    return { ...disclosure,
+      setExpanded: (value: boolean) => { takeOver(); disclosure.setExpanded(value) },
+      toggle: () => { takeOver(); disclosure.toggle() },
+    }
+  }, [officialDisclosure, ownerKey, scope, reasoningPending, reasoningShape, isStatic])
   const projected: AssistantBlock[] = isStatic ? [...node.data.blocks] : []
   let pending = false
   let entered = isStatic
+  const sealed = sealedBlocks(node)
   if (!isStatic) for (const [index, block] of node.data.blocks.entries()) {
     const relevant = owner.groupPart === 'reasoning' ? block.kind === 'reasoning'
       : owner.groupPart === 'response' ? block.kind !== 'reasoning' : true
@@ -871,12 +908,16 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
     const visibleDisplay = display?.entered || !baseline.animate
       ? display ?? { text: block.text, entered: true, pending: false } as PlaybackDisplay
       : { text: baseline.initialText, entered: baseline.initialText !== '', pending: display?.pending ?? false } as PlaybackDisplay
-    const summary = block.kind === 'reasoning' ? isLive ? scope.playback.read(summaryId(id))
-      : { text: reasoningSummary(block.text, node.data.status === 'running' && index === node.data.blocks.length - 1).text,
-        entered: true, pending: false } as PlaybackDisplay : undefined
+    const reasoningRunning = block.kind === 'reasoning' && node.data.status === 'running'
+      && index === node.data.blocks.length - 1 && sealed[index] !== true
+    const autoBody = block.kind === 'reasoning' && scope.reasoningAutoPlayback(id)
+    const summaryDisplay = block.kind === 'reasoning' && isLive ? scope.playback.read(summaryId(id)) : undefined
+    const summary = block.kind === 'reasoning' ? isLive && reasoningRunning ? summaryDisplay
+      : { text: reasoningSummary(block.text, reasoningRunning).text,
+        entered: !isLive || summaryDisplay?.entered || visibleDisplay.entered, pending: false } as PlaybackDisplay : undefined
     if (visibleDisplay.entered || summary?.entered === true) scope.admit(id)
     const admitted = scope.hasAdmitted(id) || visibleDisplay.entered || summary?.entered === true
-    pending ||= isLive && scope.isAnimated(id) && visibleDisplay.pending
+    pending ||= isLive && (block.kind !== 'reasoning' || autoBody) && scope.isAnimated(id) && visibleDisplay.pending
     pending ||= isLive && summary !== undefined && scope.isAnimated(summaryId(id)) && summary.pending
     entered ||= admitted
     const collapsed = block.kind === 'reasoning' && (!scope.hasDisclosureState(id) || scope.reasoningCollapsed(id))
@@ -884,7 +925,7 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
       ? reasoningPreviewProjection(summary?.text ?? '', block.text) : ''
     const text = block.kind !== 'reasoning' ? visibleDisplay.text
       : collapsed ? summaryText
-        : visibleDisplay.text !== '' ? visibleDisplay.text
+        : !autoBody ? block.text : visibleDisplay.text !== '' ? visibleDisplay.text
           : admitted ? `<signature>${id}</signature>\u200B` : ''
     projected.push(!admitted ? { kind: 'text', text: '' }
       : block.kind === 'text' || block.kind === 'reasoning' ? { ...block, text } : block)
@@ -904,7 +945,8 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
     for (const [index, block] of projected.entries()) {
       const original = node.data.blocks[index]
       if (block.kind !== 'reasoning' || original?.kind !== 'reasoning') continue
-      const bodyText = live.has(ids[index]!) ? scope.playback.read(ids[index]!).text : original.text
+      const bodyText = live.has(ids[index]!) && scope.reasoningAutoPlayback(ids[index]!)
+        ? scope.playback.read(ids[index]!).text : original.text
       const previous = raw.get(block.text)
       if (!raw.has(block.text)) {
         raw.set(block.text, { original: original.text, indices: [index], bodyText })

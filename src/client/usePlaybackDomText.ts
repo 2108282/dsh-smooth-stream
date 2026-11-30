@@ -65,8 +65,10 @@ interface DomBridge {
 const ledgers = new WeakMap<SessionPlayback, Map<string, DomLedger>>()
 const LEDGER_LIMIT = 512
 const EXCLUDED = '[aria-hidden="true"],[aria-live],[contenteditable]:not([contenteditable="false"]),script,style,textarea,input,select,svg,math,canvas'
-const CONTROLS = 'button,[role="button"],summary'
-const OBSERVED_ATTRIBUTES = ['hidden', 'style', 'class', 'open', 'data-open', 'aria-hidden', 'aria-live', 'contenteditable', 'aria-expanded']
+const CONTROLS = 'button,summary'
+const CONTENT_CONTROLS = '[data-disclosure-row],[data-ref-chip],[data-path-label],[data-context-source],[data-context-summary],[data-system-sources]'
+const NATIVE_ACTIONS = '[role="toolbar"],[role="menu"],[role="menuitem"],[data-disclosure-header] > :not([data-disclosure-row])'
+const OBSERVED_ATTRIBUTES = ['hidden', 'style', 'class', 'open', 'data-open', 'aria-hidden', 'aria-live', 'contenteditable', 'aria-expanded', 'role']
 
 function getLedger(playback: SessionPlayback, owner: string): DomLedger {
   let owners = ledgers.get(playback)
@@ -138,11 +140,32 @@ function hidden(element: Element): boolean {
   const style = element.ownerDocument.defaultView?.getComputedStyle(element)
   return style?.display === 'none' || style?.visibility === 'hidden'
     || style?.visibility === 'collapse' || style?.contentVisibility === 'hidden'
+    // The native command status also has a screen-reader-only running/error
+    // label. Its zero clip is not part of the directly visible row summary.
+    || /^rect\(0(?:px)?[ ,]+0(?:px)?[ ,]+0(?:px)?[ ,]+0(?:px)?\)$/.test(style?.clip ?? '')
+}
+
+function nativeControl(element: Element): boolean {
+  if (element.matches(NATIVE_ACTIONS)) return true
+  // DisclosureRow's outer TextShimmer retains a content span whose first child
+  // is the title TextShimmer. Use that shipped structure, not localized title
+  // strings or generated CSS module names; summaries can contain shimmers too.
+  const content = element.parentElement
+  const shimmer = content?.parentElement
+  const row = shimmer?.parentElement
+  if (content !== null && shimmer != null && row?.hasAttribute('data-disclosure-row') && shimmer === row.lastElementChild
+    && content === shimmer.firstElementChild && element === content.firstElementChild) return true
+  if (!element.matches(CONTROLS)) return false
+  // Message content can carry role=button without content-specific markers.
+  // Disclosure targets and inline references are content too. Ordinary native
+  // buttons, accessories and toolbar labels remain snapshots, and nested
+  // actions still inherit that protection.
+  return !element.matches(CONTENT_CONTROLS) && element.querySelector(CONTENT_CONTROLS) === null
 }
 
 function underControl(node: Text, root: HTMLElement): boolean {
   for (let element = node.parentElement; element !== null; element = element.parentElement) {
-    if (element.matches(CONTROLS)) return true
+    if (nativeControl(element)) return true
     if (element === root) break
   }
   return false
@@ -617,7 +640,7 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
     let snapshot = ledger.hiddenPaths.has('root')
     for (let element = node.parentElement; element !== null; element = element.parentElement) {
       if (element.matches(EXCLUDED) || hidden(element)) return { hiddenRoot: element, control, snapshot }
-      control ||= element.matches(CONTROLS)
+      control ||= nativeControl(element)
       const path = structuralPath(root, element, siblingOrdinals)
       snapshot ||= snapshots.has(element) || (path !== undefined && ledger.hiddenPaths.has(path))
       if (element.localName === 'details' && !element.hasAttribute('open')) {
@@ -703,7 +726,7 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
         hiddenNodes.set(element, path)
         return
       }
-      const control = inheritedControl || element.matches(CONTROLS)
+      const control = inheritedControl || nativeControl(element)
       const snapshot = inheritedSnapshot || snapshots.has(element) || ledger.hiddenPaths.has(path)
       const summary = element.localName === 'details' && !element.hasAttribute('open')
         ? element.querySelector(':scope > summary') : undefined
@@ -880,7 +903,7 @@ function createBridge(root: HTMLElement, playback: SessionPlayback, owner: strin
         return
       }
       snapshot ||= ledger.hiddenPaths.has(path) || snapshots.has(element)
-      control ||= element.matches(CONTROLS)
+      control ||= nativeControl(element)
       let index = 0
       const summary = element.localName === 'details' && !element.hasAttribute('open')
         ? element.querySelector(':scope > summary') : undefined

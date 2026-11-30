@@ -15,6 +15,20 @@ describe('native reasoning preview playback', () => {
     expect(reasoningSummary(`${first}**Second**\nmore`, false)).toEqual({ text: 'First', paragraph: 0 })
   })
 
+  it.each(['\n\n', '\r\n\r\n', '\n \t\n'])('advances only after a new paragraph first line completes with %j separators', (separator: string) => {
+    const first = `**First**\nsecond line within the same paragraph${separator}`
+    expect(reasoningSummary('**First**\nsecond line\nthird line', true)).toEqual({ text: 'First', paragraph: 0 })
+    expect(reasoningSummary(`${first}**Second**`, true)).toEqual({ text: 'First', paragraph: 0 })
+    expect(reasoningSummary(`${first}**Second**\ncontinuation`, true)).toEqual({ text: 'Second', paragraph: first.length })
+  })
+
+  it('returns the complete original first line immediately when reasoning finishes', () => {
+    const raw = '**Original first line**\n\n**Latest paragraph**\nbody'
+    expect(reasoningSummary(raw, true).text).toBe('Latest paragraph')
+    expect(reasoningSummary(raw, false)).toEqual({ text: 'Original first line', paragraph: 0 })
+    expect(reasoningSummary('**Single unfinished line**', false).text).toBe('Single unfinished line')
+  })
+
   it('keeps signature metadata out of both body and preview', () => {
     expect(visibleReasoningText('<sign')).toBe('')
     expect(visibleReasoningText('<signature>secret')).toBe('')
