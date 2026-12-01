@@ -1,6 +1,6 @@
 # dsh-smooth-stream
 
-> **Main rebuild candidate 0.11.0-rebuild.18**: Automatic reasoning playback now admits the first visible body text together with its header, outer group, and automatic disclosure; a hidden summary no longer occupies layout ahead of visible text. See the [rebuild.18 notes](docs/changes-0.11.0-rebuild.18.md). Real WebView frame-rate and power impact has not been measured.
+> **Main rebuild candidate 0.11.0-rebuild.19**: Automatic reasoning expansion now only opens a disclosure during streaming; once playback completes, it stays open instead of being forced closed by queue drain or a setting change. First visible body text still enters with its header and outer group. See the [rebuild.19 notes](docs/changes-0.11.0-rebuild.19.md). Real WebView frame-rate and power impact has not been measured.
 
 > **Transform jumpy AI outputs into a calm, teleprompter-smooth reading experience.**  
 > Physics-based stream rendering and zero-reflow viewport tracking for the DeepSeek Harness (`dsh`) Web UI.
@@ -106,7 +106,7 @@ Verified by local browser-level audit suites:
 
 ### Installation
 
-**`0.11.0-rebuild.18` has not been published to npm.** Local builds produce prebuilt `lib` files and a matching `.tgz` archive. Installing by npm package name or using an older `dist` download URL will not install this candidate.
+**`0.11.0-rebuild.19` has not been published to npm.** Local builds produce prebuilt `lib` files and a matching `.tgz` archive. Installing by npm package name or using an older `dist` download URL will not install this candidate.
 
 Use the absolute path of the built local plugin directory in DSH's **Plugins → Add plugin** flow. Alternatively, use the existing CLI from your DeepSeek Harness checkout:
 
@@ -158,7 +158,7 @@ Open **Settings → Smooth stream**, or open the plugin's configuration from the
 Local reveal/follow repro: run `pnpm build:repro`, serve the repository root with `python3 -m http.server 8765 --bind 127.0.0.1`, and open `http://127.0.0.1:8765/repro/index.html`. It reuses `useSmoothStreamContent` and `FollowHost` to exercise the host scrolling contract under fast output; it does not simulate the injected session Flow, protocol ordering, or official-card SessionPlayback. Session queue behavior is covered by `tests/session-playback.client.spec.tsx`.
 
 - **Enable smooth streaming** (default on): Toggles custom stream rendering and follow. Disabling instantly falls back to built-in Harness rendering.
-- **Auto-expand thinking**: Uses the official disclosure Hook and preserves manual choices and Turn resets. Automatically opened reasoning closes when playback drains or the setting is disabled. Existing reasoning is adopted by the entry baseline. Background events no longer close plugin-opened reasoning or suppress reopening; manual disclosure keeps its official behavior. Collapsed reasoning synchronizes its snapshot without invisible reveal debt; newly arriving expanded content is paced.
+- **Auto-expand thinking**: Uses the official disclosure Hook and preserves manual choices and Turn resets. It opens reasoning while streaming, then leaves it open when playback completes; queue drain or disabling the setting does not force it closed. Existing reasoning is adopted by the entry baseline. Background events no longer close plugin-opened reasoning or suppress reopening; manual disclosure keeps its official behavior. Collapsed reasoning synchronizes its snapshot without invisible reveal debt; newly arriving expanded content is paced.
 - **Keep tool introductions streaming**: Paces preceding text before admitting a tool card. Disabling it skips that text animation while retaining explicit protocol-end barriers. Tool cards keep the official renderer, and their visible text joins the shared playback queue.
 - **Control scrolling**: Smoothly follows while the reader remains pinned and yields when the reader scrolls upward, the host takes control, or a native input fold owns the scroll clock. Long frames use the ordinary 32ms motion cap. Background events no longer discard and rebuild follower geometry or trigger a jump to the latest position. Disabling this setting releases plugin-owned follow styles and spacing.
 - **Collapse finished work** (default on): Folds thoughts and tool steps into a summary line once the turn settles.

@@ -869,12 +869,11 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
     }, [scope, token, id, disclosure.expanded])
     useLayoutEffect(() => {
       if (manual.current) return
+      // Automatic expansion is one-way: completion or a setting change must
+      // not force a disclosure opened by playback closed again.
       if (autoExpand && !disclosure.expanded) {
         autoOpened.current = true
         disclosure.setExpanded(true)
-      } else if (!autoExpand && autoOpened.current) {
-        autoOpened.current = false
-        disclosure.setExpanded(false)
       }
     }, [disclosure.setExpanded, disclosure.expanded, autoExpand])
     const takeOver = () => {

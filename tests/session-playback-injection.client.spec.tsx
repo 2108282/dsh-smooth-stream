@@ -1911,7 +1911,7 @@ describe('session playback injected into the official flow and keyed renderers',
       if (scope.playback.read(reasoningId).pending) expect(text(view.container, 'assistant:1', 2) ?? '').toBe('')
     })
     expect(scope.playback.read(reasoningId).pending).toBe(false)
-    expect(text(view.container, 'assistant:1', 1)).toBe('Completed thought heading')
+    expect(text(view.container, 'assistant:1', 1)).toBe(thinkAutoExpand ? reasoning : 'Completed thought heading')
   })
 
   it.each([false, true])('revokes completed reasoning admission when an earlier source reopens with thinkAutoExpand=%s', async (thinkAutoExpand: boolean) => {
@@ -2392,7 +2392,7 @@ describe('session playback injected into the official flow and keyed renderers',
     expect(text(view.container, 'assistant:1')).toBe(complete)
   })
 
-  it.each(['drained', 'setting-disabled'] as const)('folds only automatically opened reasoning when playback is %s', async (condition: 'drained' | 'setting-disabled') => {
+  it.each(['drained', 'setting-disabled'] as const)('keeps automatically opened reasoning expanded when playback is %s', async (condition: 'drained' | 'setting-disabled') => {
     const f = fixture({ expanded: false, settings: { thinkAutoExpand: true } })
     const view = render(f.tree())
     const reasoning = 'reasoning that was opened only for playback '.repeat(16)
@@ -2412,9 +2412,9 @@ describe('session playback injected into the official flow and keyed renderers',
         f.preferences.set({ ...f.preferences.getSnapshot(), thinkAutoExpand: false })
       })
     }
-    expect(output()?.hasAttribute('hidden')).toBe(true)
+    expect(output()?.hasAttribute('hidden')).toBe(false)
     await paint(8)
-    expect(output()?.hasAttribute('hidden')).toBe(true)
+    expect(output()?.hasAttribute('hidden')).toBe(false)
     expect(text(view.container, 'assistant:1')).toBe(reasoning)
   })
 
