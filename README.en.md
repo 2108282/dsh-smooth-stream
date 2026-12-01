@@ -1,6 +1,6 @@
 # dsh-smooth-stream
 
-> **Main rebuild candidate 0.11.0-rebuild.17**: Completion snapshots no longer classify unplayed text as already displayed, preserving queued reasoning-body playback. Reasoning previews and automatic expansion respect queue admission, and successors wait again when an earlier source resumes playback. See the [rebuild.17 notes](docs/changes-0.11.0-rebuild.17.md). Real WebView frame-rate and power impact has not been measured.
+> **Main rebuild candidate 0.11.0-rebuild.18**: Automatic reasoning playback now admits the first visible body text together with its header, outer group, and automatic disclosure; a hidden summary no longer occupies layout ahead of visible text. See the [rebuild.18 notes](docs/changes-0.11.0-rebuild.18.md). Real WebView frame-rate and power impact has not been measured.
 
 > **Transform jumpy AI outputs into a calm, teleprompter-smooth reading experience.**  
 > Physics-based stream rendering and zero-reflow viewport tracking for the DeepSeek Harness (`dsh`) Web UI.
@@ -106,7 +106,7 @@ Verified by local browser-level audit suites:
 
 ### Installation
 
-**`0.11.0-rebuild.17` has not been published to npm.** Local builds produce prebuilt `lib` files and a matching `.tgz` archive. Installing by npm package name or using an older `dist` download URL will not install this candidate.
+**`0.11.0-rebuild.18` has not been published to npm.** Local builds produce prebuilt `lib` files and a matching `.tgz` archive. Installing by npm package name or using an older `dist` download URL will not install this candidate.
 
 Use the absolute path of the built local plugin directory in DSH's **Plugins → Add plugin** flow. Alternatively, use the existing CLI from your DeepSeek Harness checkout:
 
