@@ -1802,8 +1802,67 @@ describe('session playback injected into the official flow and keyed renderers',
     expect(row(view.container, 'assistant:1')?.querySelector('[data-block="1"]')?.hasAttribute('hidden')).toBe(false)
   })
 
+  it.each(['foreground', 'paused background'] as const)('admits an automatic reasoning header, group and body together after %s microtasks', async (channel: 'foreground' | 'paused background') => {
+    const follow = vi.spyOn(followHost, 'FollowHost')
+    const f = fixture({ expanded: false, nativeSeats: true, groupSelectors: true, settings: { thinkAutoExpand: true } })
+    const view = render(f.tree())
+    const key = 'assistant:1'
+    const id = JSON.stringify([key, 'wire:0'])
+    const reasoning = 'first visible reasoning batch '.repeat(40)
+    if (channel === 'paused background') await act(async () => {
+      window.dispatchEvent(new Event('dsha:background'))
+    })
+    const frameTime = timestamp
+    await act(async () => {
+      f.group('process:1', [{ key, groupPart: 'reasoning' }])
+      f.set([assistant(key, '', { status: 'running', blocks: [{ kind: 'reasoning', text: reasoning }] })],
+        [{ kind: 'group', key: 'process:1' } as Entry])
+      view.rerender(f.tree())
+    })
+    // The real ledger and its hidden summary publish while RAF is paused.
+    await act(async () => {})
+    const scope = f.playback()!
+    expect(timestamp).toBe(frameTime)
+    expect(scope.reasoningAutoPlayback(id)).toBe(true)
+    expect(scope.playback.read(`${id}:summary`).entered).toBe(true)
+    const assertPresentation = () => {
+      const prefix = visibleReasoningText(scope.playback.read(id).text)
+      const group = view.container.querySelector('[data-group="process:1"]')
+      const header = view.queryByRole('button', { name: `toggle ${key}` })
+      if (prefix.trim() === '') {
+        expect(group).toBeNull()
+        expect(row(view.container, key, 'reasoning')).toBeNull()
+        expect(header).toBeNull()
+        expect(follow).not.toHaveBeenCalled()
+        expect(f.slot).not.toHaveBeenCalled()
+      } else {
+        expect(group).not.toBeNull()
+        expect(group?.querySelector('[data-group-toggle]')?.getAttribute('aria-expanded')).toBe('true')
+        expect(group?.contains(row(view.container, key, 'reasoning'))).toBe(true)
+        expect(header?.textContent).toBe('官方:message.think')
+        const body = row(view.container, key, 'reasoning')?.querySelector('[data-block="0"]')
+        expect(body?.hasAttribute('hidden')).toBe(false)
+        expect(body?.textContent).toBe(prefix)
+        expect(follow.mock.lastCall?.[0]).toMatchObject({ externalHost: true, active: true })
+        expect(f.slot).toHaveBeenLastCalledWith('conversation.chat.reasoning.body', expect.objectContaining({ rawText: reasoning, text: prefix }))
+      }
+    }
+    assertPresentation()
+    if (channel === 'paused background') {
+      timestamp += 60_000
+      await act(async () => { window.dispatchEvent(new Event('dsha:foreground')) })
+      assertPresentation()
+    }
+    await until(() => visibleReasoningText(scope.playback.read(id).text).trim() !== '', assertPresentation)
+    assertPresentation()
+    expect(text(view.container, key, 0, 'reasoning')!.length).toBeLessThan(reasoning.length)
+  })
+
   it.each([false, true])('queues a completed reasoning final snapshot before displaying or auto-expanding it with thinkAutoExpand=%s', async (thinkAutoExpand: boolean) => {
-    const f = fixture({ expanded: false, settings: { thinkAutoExpand }, reasoningDelta: value => value.slice(0, 1) })
+    const f = fixture({ expanded: false, settings: { thinkAutoExpand,
+      ...(thinkAutoExpand ? { debugTuningEnabled: true,
+        debugTuning: { ...DEFAULT_STREAM_SETTINGS.debugTuning, cadenceClamp: 1 } } : {}),
+    }, reasoningDelta: value => value.slice(0, 1) })
     const view = render(f.tree())
     const before = 'earlier queued ordinary text '.repeat(16)
     const reasoning = `Completed thought heading\n\n${'reasoning delivered in the final snapshot '.repeat(16)}`
@@ -1834,13 +1893,18 @@ describe('session playback injected into the official flow and keyed renderers',
     if (thinkAutoExpand) {
       expect(scope.reasoningAutoPlayback(reasoningId)).toBe(true)
       expect(scope.playback.read(reasoningId).pending).toBe(true)
-      expect(row(view.container, 'assistant:1')?.querySelector('[data-block="1"]')?.hasAttribute('hidden')).toBe(false)
-      // Admission can use the last frame's exhausted budget; the first body
-      // character then arrives on the next frame, after the disclosure opens.
-      await until(() => (text(view.container, 'assistant:1', 1) ?? '').length > 0)
+      // The preceding block spends the one-character frame budget. Body entry
+      // alone must not mount its native header or open its disclosure.
+      expect(scope.playback.read(reasoningId)).toMatchObject({ entered: true, text: '' })
+      expect(view.queryByRole('button', { name: 'toggle assistant:1' })).toBeNull()
+      expect(row(view.container, 'assistant:1')?.querySelector('[data-block="1"]')?.textContent ?? '').toBe('')
+      expect(f.slot).not.toHaveBeenCalled()
+      await until(() => scope.playback.read(reasoningId).text !== '')
       const prefix = text(view.container, 'assistant:1', 1)!
       expect(prefix.length).toBeGreaterThan(0)
       expect(prefix.length).toBeLessThan(reasoning.length)
+      expect(view.queryByRole('button', { name: 'toggle assistant:1' })).not.toBeNull()
+      expect(row(view.container, 'assistant:1')?.querySelector('[data-block="1"]')?.hasAttribute('hidden')).toBe(false)
       expect(f.slot).toHaveBeenLastCalledWith('conversation.chat.reasoning.body', expect.objectContaining({ rawText: reasoning, text: prefix }))
     }
     await until(() => text(view.container, 'assistant:1', 2) === response, () => {
