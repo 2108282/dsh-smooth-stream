@@ -819,7 +819,9 @@ export class SessionPlayback {
         }
         break
       }
-      if (state.points.length === 0) {
+      // A rehidden successor retains its consumed prefix. Readmit it at the
+      // head even when no characters remain to schedule another frame.
+      if (state.consumed >= state.points.length) {
         this.enterState(segment.id, state)
         if (this.isComplete(state)) {
           index++

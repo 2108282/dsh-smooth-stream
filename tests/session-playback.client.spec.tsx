@@ -411,6 +411,87 @@ describe('SessionPlayback', () => {
     },
   )
 
+  it.each(['protocol-seal', 'presentation-ack'] as const)(
+    'restores a consumed nonempty successor without replay and retains the following %s barrier', async (barrier: 'protocol-seal' | 'presentation-ack') => {
+      const playback = createPlayback()
+      const completed = segment('completed', [2], 'already played')
+      const gate = { ...segment('gate', [3], 'gate', barrier !== 'protocol-seal'),
+        awaitPresentation: barrier === 'presentation-ack' }
+      const tail = segment('tail', [4], 'next')
+      playback.upsert('owner', [segment('first', [1], 'a'), completed], true)
+      await settle()
+      paint(20)
+      await settle()
+      expect(playback.read('completed')).toEqual({ text: 'already played', entered: true, pending: false })
+
+      playback.upsert('owner', [segment('first', [1], 'ab', false), completed, gate, tail], true)
+      await settle()
+      expect(playback.read('completed')).toEqual({ text: '', entered: false, pending: true })
+      paint(2)
+      await settle()
+      expect(playback.read('first')).toEqual({ text: 'ab', entered: true, pending: true })
+      expect(playback.read('completed')).toEqual({ text: '', entered: false, pending: true })
+      expect(playback.read('gate').entered).toBe(false)
+      expect(frames.size).toBe(0)
+
+      // Sealing an already consumed head schedules no frame to restore its
+      // completed successor. The pump must re-enter it with its full progress.
+      playback.upsert('owner', [segment('first', [1], 'ab'), completed, gate, tail], true)
+      await settle()
+      expect(playback.read('completed')).toEqual({ text: 'already played', entered: true, pending: false })
+      expect(playback.read('gate')).toEqual({ text: '', entered: false, pending: true })
+      expect(playback.read('tail').entered).toBe(false)
+      expect(frames.size).toBe(1)
+
+      paint(4)
+      await settle()
+      expect(playback.read('gate')).toEqual({ text: 'gate', entered: true, pending: true })
+      expect(playback.read('tail')).toEqual({ text: '', entered: false, pending: true })
+      expect(frames.size).toBe(0)
+
+      if (barrier === 'protocol-seal') {
+        playback.upsert('owner', [segment('first', [1], 'ab'), completed, { ...gate, sealed: true }, tail], true)
+      } else playback.acknowledgePresentation('gate')
+      await settle()
+      expect(playback.read('gate')).toEqual({ text: 'gate', entered: true, pending: false })
+      expect(playback.read('tail').entered).toBe(false)
+      paint(1)
+      await settle()
+      expect(playback.read('tail')).toEqual({ text: 'n', entered: true, pending: true })
+    },
+  )
+
+  it('restores a consumed acknowledged successor without arming its presentation again', async () => {
+    const playback = createPlayback()
+    const card = { ...segment('card', [2], 'label'), awaitPresentation: true }
+    playback.upsert('owner', [segment('first', [1], 'a'), card], true)
+    await settle()
+    paint(10)
+    await settle()
+    expect(playback.read('card')).toEqual({ text: 'label', entered: true, pending: true })
+    playback.acknowledgePresentation('card')
+    await settle()
+    expect(playback.read('card').pending).toBe(false)
+
+    const tail = segment('tail', [3], 'next')
+    playback.upsert('owner', [segment('first', [1], 'ab', false), card, tail], true)
+    await settle()
+    expect(playback.read('card')).toEqual({ text: '', entered: false, pending: true })
+    paint(2)
+    await settle()
+    expect(playback.read('first')).toEqual({ text: 'ab', entered: true, pending: true })
+    expect(playback.read('card').entered).toBe(false)
+    expect(frames.size).toBe(0)
+
+    playback.upsert('owner', [segment('first', [1], 'ab'), card, tail], true)
+    await settle()
+    expect(playback.read('card')).toEqual({ text: 'label', entered: true, pending: false })
+    expect(playback.read('tail').entered).toBe(false)
+    paint(1)
+    await settle()
+    expect(playback.read('tail')).toEqual({ text: 'n', entered: true, pending: true })
+  })
+
   it('reveals Unicode code points without splitting surrogate pairs', async () => {
     const playback = createPlayback(1000)
     playback.upsert('owner', [segment('unicode', [1], '😀x')], true)

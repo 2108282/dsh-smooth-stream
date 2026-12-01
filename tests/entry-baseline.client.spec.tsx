@@ -21,6 +21,11 @@ function chunk(seq: number, type: string, text = '', index = 0, attemptId = 'att
   return { type: 'transient', event: { type: 'assistant/live-chunk', seq,
     data: { turn: 1, step: 0, attemptId, chunk: { type, text, index, blockType } } } }
 }
+function finalChunk(seq: number, text: string, kind = 'text'): Entry {
+  return { type: 'transient', event: { type: 'assistant/live-chunk', seq,
+    data: { turn: 1, step: 0, attemptId: 'attempt-a', chunk: { type: 'block-end', index: 0,
+      block: { type: kind, text } } } } }
+}
 function source(blockSeq = 1, blockIndex = 0, attemptId = 'attempt-a'): EntryBlockSource {
   return { turn: 1, step: 0, attemptId, blockIndex, blockSeq }
 }
@@ -210,13 +215,86 @@ describe('session entry baseline', () => {
     expect(baseline.readBlock(source(), 'old+live+tail😀')).toEqual(first)
     expect(baseline.isLiveSeq(5)).toBe(true)
 
-    // Length accounting still sees the quiet packets: a correcting block-end
-    // must adopt its authoritative text and notify the presentation subscribers.
-    publish('append', [{ type: 'transient', event: { type: 'assistant/live-chunk', seq: 6,
-      data: { turn: 1, step: 0, attemptId: 'attempt-a', chunk: { type: 'block-end', index: 0,
-        block: { type: kind, text: 'corrected' } } } } }])
+    // A correcting block-end notifies presentation subscribers, but cannot
+    // make unknown replacement text an already displayed historical prefix.
+    publish('append', [finalChunk(6, 'corrected', kind)])
     expect(listener).toHaveBeenCalledTimes(1)
-    expect(baseline.readBlock(source(), 'corrected').initialText).toBe('corrected')
+    expect(baseline.readBlock(source(), 'corrected').initialText).toBe('')
+  })
+
+  describe.each(['text', 'reasoning'])('live %s final snapshots', (kind: string) => {
+    it.each([
+      ['partial', 'partial with an authoritative tail'],
+      ['an overlong partial', 'short final'],
+      ['same length', 'replacement'],
+      ['', 'snapshot without deltas'],
+    ])('keeps delta %j and final %j queued before the first body read', (delta: string, final: string) => {
+      const { baseline, publish } = fixture()
+      publish('append', [chunk(1, 'block-start', '', 0, 'attempt-a', kind), chunk(2, `${kind}-delta`, delta)])
+      // Auto expansion can publish the final body before any intermediate read.
+      publish('append', [finalChunk(3, final, kind)])
+      expect(baseline.readBlock(source(), final)).toMatchObject({ initialText: '', animate: true })
+      expect(baseline.isAnimatedBlock(source())).toBe(true)
+    })
+
+    it('preserves only the confirmed historical prefix when a snapshot corrects the live tail', () => {
+      const { baseline, publish } = fixture('open', [
+        chunk(1, 'block-start', '', 0, 'attempt-a', kind), chunk(2, `${kind}-delta`, 'old😀'),
+      ])
+      publish('append', [chunk(3, `${kind}-delta`, ' pending')])
+      const before = baseline.readBlock(source(), 'old😀 pending')
+      publish('append', [finalChunk(4, 'old😀 corrected live tail', kind)])
+      expect(baseline.readBlock(source(), 'old😀 corrected live tail'))
+        .toMatchObject({ initialText: 'old😀', animate: true, generation: before.generation })
+    })
+
+    it('hydrates the historical prefix when the first live packet is the final snapshot', () => {
+      const { baseline, publish } = fixture('open', [
+        chunk(1, 'block-start', '', 0, 'attempt-a', kind), chunk(2, `${kind}-delta`, 'old😀'),
+      ])
+      publish('append', [finalChunk(3, 'old😀 final-only tail', kind)])
+      expect(baseline.readBlock(source(), 'old😀 final-only tail')).toMatchObject({ initialText: 'old😀', animate: true })
+      // A shorter stale publication is still a confirmed prefix, not a reset.
+      expect(baseline.readBlock(source(), 'old')).toMatchObject({ initialText: 'old', animate: true })
+      expect(baseline.readBlock(source(), 'old😀 final-only tail').initialText).toBe('old😀')
+    })
+
+    it.each(['old pending', 'old pending with a tail'])('does not borrow an unrelated same-source prefix from %j', (partial: string) => {
+      const { baseline, publish } = fixture('open', [
+        chunk(1, 'block-start', '', 0, 'attempt-a', kind), chunk(2, `${kind}-delta`, 'old'),
+      ])
+      publish('append', [chunk(3, `${kind}-delta`, partial.slice(3))])
+      const final = 'new pending'
+      // Both a durable publication without block-end and block-end must prove
+      // the frozen prefix instead of slicing replacement content by old length.
+      expect(baseline.readBlock(source(), final)).toMatchObject({ initialText: '', animate: true })
+      publish('append', [finalChunk(4, final, kind)])
+      expect(baseline.readBlock(source(), final)).toMatchObject({ initialText: '', animate: true })
+    })
+  })
+
+  it('keeps unread live and disabled-period content frozen across a correcting final snapshot', () => {
+    const { baseline, publish } = fixture('open', [chunk(1, 'block-start'), chunk(2, 'text-delta', 'old')])
+    publish('append', [chunk(3, 'text-delta', '+live')])
+    baseline.setPlaybackActive(false)
+    publish('append', [chunk(4, 'text-delta', '+disabled')])
+    baseline.setPlaybackActive(true)
+    publish('append', [finalChunk(5, 'old+live+disabled+final')])
+    expect(baseline.readBlock(source(), 'old+live+disabled+final'))
+      .toMatchObject({ initialText: 'old+live+disabled', animate: true })
+    publish('append', [finalChunk(6, 'replacement')])
+    expect(baseline.readBlock(source(), 'replacement')).toMatchObject({ initialText: '', animate: true })
+  })
+
+  it('adopts a final snapshot received while playback is disabled before a later live suffix', () => {
+    const { baseline, publish } = fixture()
+    publish('append', [chunk(1, 'block-start'), chunk(2, 'text-delta', 'pending')])
+    baseline.setPlaybackActive(false)
+    publish('append', [finalChunk(3, 'corrected while disabled')])
+    baseline.setPlaybackActive(true)
+    publish('append', [chunk(4, 'text-delta', '+live')])
+    expect(baseline.readBlock(source(), 'corrected while disabled+live'))
+      .toMatchObject({ initialText: 'corrected while disabled', animate: true })
   })
 
   it('publishes prepend, settlement, replacement, and binding changes after quiet live packets', () => {

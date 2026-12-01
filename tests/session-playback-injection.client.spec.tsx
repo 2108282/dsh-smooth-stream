@@ -204,7 +204,7 @@ function entry(key: string, groupPart?: string): Entry {
 }
 
 /** Only the shipped Inner renderers are replaced; all admission, projection and clocks are real. */
-function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolean; markdown?: boolean; children?: boolean; cold?: boolean; nativeSeats?: boolean; groupSelectors?: boolean; managedKinds?: readonly string[]; settings?: Partial<StreamSettings> } = {}) {
+function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolean; markdown?: boolean; children?: boolean; cold?: boolean; nativeSeats?: boolean; groupSelectors?: boolean; managedKinds?: readonly string[]; settings?: Partial<StreamSettings>; reasoningDelta?: (text: string) => string } = {}) {
   const source = cell(new Map<string, SourceNode>())
   let sessionId = 'single-clock-session'
   type WireEntry = EntryBaselineWindow['entries'][number]
@@ -261,7 +261,8 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
         const oldText = oldBlock?.kind === block.kind ? oldBlock.text : undefined
         if (oldText === undefined || !block.text.startsWith(oldText)) {
           chunk({ type: 'block-start', index, blockType: block.kind }, 0)
-          chunk({ type: block.kind === 'text' ? 'text-delta' : 'reasoning-delta', index, text: block.text }, 0.0001)
+          chunk({ type: block.kind === 'text' ? 'text-delta' : 'reasoning-delta', index,
+            text: block.kind === 'reasoning' ? options.reasoningDelta?.(block.text) ?? block.text : block.text }, 0.0001)
         } else if (oldText !== block.text) {
           chunk({ type: block.kind === 'text' ? 'text-delta' : 'reasoning-delta', index, text: block.text.slice(oldText.length) }, 0.0001)
         }
@@ -1799,6 +1800,83 @@ describe('session playback injected into the official flow and keyed renderers',
     expect(text(view.container, 'assistant:1', 1)).toBe(second)
     expect(row(view.container, 'assistant:1')?.querySelector('[data-block="0"]')?.hasAttribute('hidden')).toBe(false)
     expect(row(view.container, 'assistant:1')?.querySelector('[data-block="1"]')?.hasAttribute('hidden')).toBe(false)
+  })
+
+  it.each([false, true])('queues a completed reasoning final snapshot before displaying or auto-expanding it with thinkAutoExpand=%s', async (thinkAutoExpand: boolean) => {
+    const f = fixture({ expanded: false, settings: { thinkAutoExpand }, reasoningDelta: value => value.slice(0, 1) })
+    const view = render(f.tree())
+    const before = 'earlier queued ordinary text '.repeat(16)
+    const reasoning = `Completed thought heading\n\n${'reasoning delivered in the final snapshot '.repeat(16)}`
+    const response = 'response follows the thought'
+    await act(async () => {
+      window.dispatchEvent(new Event('dsha:background'))
+      f.set([assistant('assistant:1', '', { status: 'settled', sealed: [true, true, true], blocks: [
+        { kind: 'text', text: before }, { kind: 'reasoning', text: reasoning }, { kind: 'text', text: response },
+      ] })])
+      view.rerender(f.tree())
+    })
+    const scope = f.playback()!
+    const beforeId = JSON.stringify(['assistant:1', 'wire:0'])
+    const reasoningId = JSON.stringify(['assistant:1', 'wire:1'])
+    const noPrematureThought = () => {
+      if (!scope.playback.read(beforeId).pending) return
+      expect(scope.playback.read(reasoningId).entered).toBe(false)
+      expect(text(view.container, 'assistant:1', 1) ?? '').toBe('')
+      expect(text(view.container, 'assistant:1', 2) ?? '').toBe('')
+      expect(view.queryByRole('button', { name: 'toggle assistant:1' })).toBeNull()
+      expect(f.slot).not.toHaveBeenCalled()
+    }
+    noPrematureThought()
+    await act(async () => { window.dispatchEvent(new Event('dsha:foreground')) })
+    noPrematureThought()
+    await until(() => scope.playback.read(reasoningId).entered, noPrematureThought)
+    expect(text(view.container, 'assistant:1', 0)).toBe(before)
+    if (thinkAutoExpand) {
+      expect(scope.reasoningAutoPlayback(reasoningId)).toBe(true)
+      expect(scope.playback.read(reasoningId).pending).toBe(true)
+      expect(row(view.container, 'assistant:1')?.querySelector('[data-block="1"]')?.hasAttribute('hidden')).toBe(false)
+      // Admission can use the last frame's exhausted budget; the first body
+      // character then arrives on the next frame, after the disclosure opens.
+      await until(() => (text(view.container, 'assistant:1', 1) ?? '').length > 0)
+      const prefix = text(view.container, 'assistant:1', 1)!
+      expect(prefix.length).toBeGreaterThan(0)
+      expect(prefix.length).toBeLessThan(reasoning.length)
+      expect(f.slot).toHaveBeenLastCalledWith('conversation.chat.reasoning.body', expect.objectContaining({ rawText: reasoning, text: prefix }))
+    }
+    await until(() => text(view.container, 'assistant:1', 2) === response, () => {
+      if (scope.playback.read(reasoningId).pending) expect(text(view.container, 'assistant:1', 2) ?? '').toBe('')
+    })
+    expect(scope.playback.read(reasoningId).pending).toBe(false)
+    expect(text(view.container, 'assistant:1', 1)).toBe('Completed thought heading')
+  })
+
+  it.each([false, true])('revokes completed reasoning admission when an earlier source reopens with thinkAutoExpand=%s', async (thinkAutoExpand: boolean) => {
+    const f = fixture({ expanded: false, settings: { thinkAutoExpand } })
+    const view = render(f.tree())
+    const reasoning = 'completed reasoning summary'
+    const response = 'later ordinary response'
+    await act(async () => {
+      f.set([assistant('assistant:1', '', { status: 'settled', sealed: [true, true], blocks: [
+        { kind: 'reasoning', text: reasoning }, { kind: 'text', text: response },
+      ] })])
+      view.rerender(f.tree())
+    })
+    await until(() => text(view.container, 'assistant:1', 1) === response)
+    const scope = f.playback()!
+    const id = JSON.stringify(['assistant:1', 'wire:0'])
+    await act(async () => {
+      scope.playback.upsert('earlier-source', [{ id: 'earlier-source-text', order: [50],
+        text: 'earlier backlog '.repeat(30), sealed: true }], true)
+    })
+    const assertWaiting = () => {
+      if (!scope.playback.read('earlier-source-text').pending) return
+      expect(scope.playback.read(id).entered).toBe(false)
+      expect(text(view.container, 'assistant:1', 0) ?? '').toBe('')
+      expect(text(view.container, 'assistant:1', 1) ?? '').toBe('')
+    }
+    assertWaiting()
+    await until(() => text(view.container, 'assistant:1', 1) === response, assertWaiting)
+    expect(text(view.container, 'assistant:1', 0)).toBe(reasoning)
   })
 
   it('auto-expands a settled reasoning batch while its playback is still pending', async () => {

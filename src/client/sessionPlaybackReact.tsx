@@ -130,16 +130,10 @@ export class PlaybackScope {
   private readonly registrations = new Map<string, symbol>()
   private readonly sources = new Map<string, { segments: readonly SourceSegment[]; animate: boolean; ids: readonly string[] }>()
   private readonly sourceListeners = new Map<string, Set<() => void>>()
-  private readonly admittedBlocks = new Set<string>()
   private readonly manualReasoning = new Set<string>()
   private readonly blockIdentities = new Map<string, { node: SourceNode; blocks: readonly PlaybackBlockIdentity[] }>()
   constructor(readonly baseline: EntryBaseline) {}
   isAnimated(id: string): boolean { return this.animatedSegments.has(id) }
-  hasAdmitted(id: string): boolean { return this.admittedBlocks.has(id) }
-  admit(id: string): void {
-    this.admittedBlocks.add(id)
-    if (this.admittedBlocks.size > 2048) this.admittedBlocks.delete(this.admittedBlocks.values().next().value!)
-  }
   cardOrder(owner: string): readonly number[] { return this.orders.get(owner) ?? [] }
   sourceIds(owner: string): readonly string[] { return this.sources.get(owner)?.ids ?? EMPTY_SOURCE_IDS }
   subscribeOwners(owners: readonly string[], listener: () => void): () => void {
@@ -830,17 +824,21 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
   const mountedReasoning = useRef<readonly string[]>([])
   const reasoningShape = JSON.stringify(node.data.blocks.flatMap((block, index) => block.kind === 'reasoning' ? [ids[index]!] : []))
   const officialDisclosure = owner.useDisclosure
-  const reasoningPending = !isStatic && node.data.blocks.some((block, index) => block.kind === 'reasoning'
-    && live.has(ids[index]!) && scope.reasoningAutoPlayback(ids[index]!)
-    && scope.isAnimated(ids[index]!) && scope.playback.read(ids[index]!).pending)
+  const reasoningPending = !isStatic && node.data.blocks.some((block, index) => {
+    const id = ids[index]!
+    if (block.kind !== 'reasoning' || !live.has(id) || !scope.reasoningAutoPlayback(id) || !scope.isAnimated(id)) return false
+    const display = scope.playback.read(id)
+    return display.entered && display.pending
+  })
   const useDisclosure = useMemo(() => function usePlaybackDisclosure() {
     const disclosure = officialDisclosure()
     const token = useId()
     const manual = useRef(false)
     const autoOpened = useRef(false)
     const [id, setId] = useState<string>()
+    const display = id === undefined ? undefined : scope.playback.read(id)
     const autoExpand = !manual.current && id !== undefined && scope.reasoningAutoPlayback(id)
-      && !isStatic && scope.isAnimated(id) && scope.playback.read(id).pending
+      && !isStatic && scope.isAnimated(id) && display?.entered === true && display.pending
     useLayoutEffect(() => {
       // Each official ReasoningRow calls the same no-argument hook. Bind its
       // stable hook token to its mounted native block, not the whole owner.
@@ -897,7 +895,6 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
     const display = isLive ? scope.playback.read(id) : undefined
     if (block.kind !== 'text' && block.kind !== 'reasoning') {
       if (!isLive || display?.entered) {
-        if (isLive) scope.admit(id)
         entered ||= !isLive || display?.entered === true
         projected.push(block)
       } else projected.push({ kind: 'text', text: '' })
@@ -912,11 +909,13 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
       && index === node.data.blocks.length - 1 && sealed[index] !== true
     const autoBody = block.kind === 'reasoning' && scope.reasoningAutoPlayback(id)
     const summaryDisplay = block.kind === 'reasoning' && isLive ? scope.playback.read(summaryId(id)) : undefined
+    const summaryEntered = !isLive || summaryDisplay?.entered === true || visibleDisplay.entered
+    // Completion restores the native preview only after the queue admits this
+    // block. An earlier reopened source can revoke that permission again.
     const summary = block.kind === 'reasoning' ? isLive && reasoningRunning ? summaryDisplay
-      : { text: reasoningSummary(block.text, reasoningRunning).text,
-        entered: !isLive || summaryDisplay?.entered || visibleDisplay.entered, pending: false } as PlaybackDisplay : undefined
-    if (visibleDisplay.entered || summary?.entered === true) scope.admit(id)
-    const admitted = scope.hasAdmitted(id) || visibleDisplay.entered || summary?.entered === true
+      : { text: summaryEntered ? reasoningSummary(block.text, reasoningRunning).text : '',
+        entered: summaryEntered, pending: false } as PlaybackDisplay : undefined
+    const admitted = !isLive || visibleDisplay.entered || summary?.entered === true
     pending ||= isLive && (block.kind !== 'reasoning' || autoBody) && scope.isAnimated(id) && visibleDisplay.pending
     pending ||= isLive && summary !== undefined && scope.isAnimated(summaryId(id)) && summary.pending
     entered ||= admitted

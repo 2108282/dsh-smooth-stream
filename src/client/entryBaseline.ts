@@ -65,11 +65,12 @@ export interface EntryBaseline {
   dispose(): void
 }
 
-interface BlockLength {
+interface BlockBaselineState {
   readonly seq: number
   readonly kind: string
-  length: number
-  baseline: number
+  baseline: string
+  /** Borrow live fragments without assembling them until playback is disabled. */
+  pending: string[]
   live: boolean
 }
 interface ChunkData {
@@ -176,15 +177,16 @@ function blockKey(turn: number, step: number, attemptId: string, index: number):
   return JSON.stringify([turn, step, attemptId, index])
 }
 
-function safePrefix(text: string, length: number): string {
-  let end = Math.min(length, text.length)
+function safePrefix(text: string, baseline: string): string {
+  let end = Math.min(baseline.length, text.length)
   const before = text.charCodeAt(end - 1)
   const after = text.charCodeAt(end)
   if (before >= 0xD800 && before <= 0xDBFF && after >= 0xDC00 && after <= 0xDFFF) end--
-  return text.slice(0, end)
+  const prefix = text.slice(0, end)
+  return baseline.startsWith(prefix) ? prefix : ''
 }
 
-/** Length/provenance metadata only. Official Conversation remains the content assembler. */
+/** Frozen-prefix/provenance metadata only. Official Conversation remains the content assembler. */
 class Baseline implements EntryBaseline {
   private binding: EntryBaselineBinding | undefined
   private epoch = ++nextEpoch
@@ -193,7 +195,7 @@ class Baseline implements EntryBaseline {
   private ready = false
   private playbackActive = true
   private disposed = false
-  private readonly blocks = new Map<string, BlockLength>()
+  private readonly blocks = new Map<string, BlockBaselineState>()
   private readonly liveSeqs = new Set<number>()
   private readonly liveMessages = new Set<number>()
   private readonly liveSteps = new Set<string>()
@@ -375,7 +377,7 @@ class Baseline implements EntryBaseline {
         this.activeStepAttempts.delete(step)
         this.historyStepBarriers.add(step)
       }
-      // Once a block is already live, further text only extends its known length.
+      // Once a block is already live, further text only extends its pending tail.
       // Its frozen entry prefix and generation stay equal; useChatNode publishes
       // the changed content without waking every historical Flow source.
       const data = event.type === 'assistant/live-chunk' ? event.data as ChunkData | null : undefined
@@ -421,19 +423,23 @@ class Baseline implements EntryBaseline {
         : type === 'text-delta' ? 'text' : 'reasoning'
       if (typeof kind !== 'string') continue
       const reset = type === 'block-start' || previous === undefined || previous.kind !== kind
-      const block: BlockLength = reset
-        ? { seq: Number(event.seq), kind, length: 0, baseline: 0, live }
+      const block: BlockBaselineState = reset
+        ? { seq: Number(event.seq), kind, baseline: '', pending: [], live }
         : previous
       if (type === 'text-delta' || type === 'reasoning-delta') {
         if (typeof chunk.text !== 'string') continue
-        block.length += chunk.text.length
-        if (!live) block.baseline = block.length
+        block.pending.push(chunk.text)
+        if (!live) {
+          block.baseline += block.pending.join('')
+          block.pending = []
+        }
       } else if (type === 'block-end' && typeof chunk.block?.text === 'string') {
-        const length = chunk.block.text.length
-        // A final block may correct token assembly. Unknown replacement content
-        // is shown whole rather than borrowing a prefix from another generation.
-        if (!live || length !== block.length) block.baseline = length
-        block.length = length
+        const text = chunk.block.text
+        // Final snapshots can fill or replace unshown live text. Only a proven
+        // frozen prefix is already displayed; a longer snapshot cannot extend it.
+        if (!live) block.baseline = text
+        else if (!text.startsWith(block.baseline)) block.baseline = ''
+        block.pending = text.length > block.baseline.length ? [text.slice(block.baseline.length)] : []
       }
       block.live ||= live
       this.blocks.set(key, block)
@@ -530,11 +536,12 @@ class Baseline implements EntryBaseline {
     this.playbackActive = active
     if (!active) {
       // The session baseline belongs to the session, not to the animation
-      // toggle. Adopt the current known lengths in place so re-enabling never
+      // toggle. Adopt the pending fragments in place so re-enabling never
       // replays output captured while disabled and never rescans event history.
       for (const block of this.blocks.values()) {
         block.live = false
-        block.baseline = block.length
+        block.baseline += block.pending.join('')
+        block.pending = []
       }
       this.liveSeqs.clear()
       this.liveMessages.clear()
