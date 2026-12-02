@@ -27,7 +27,7 @@
  */
 
 import { useLayoutEffect, useRef, type RefObject } from 'react'
-import { DEFAULT_STREAM_DEBUG_TUNING, type StreamDebugTuning } from '../settings.ts'
+import { DEFAULT_STREAM_PRODUCTION_TUNING, type StreamDebugTuning } from '../settings.ts'
 import { debugRuntime } from './debugRuntime.ts'
 
 /**
@@ -345,7 +345,7 @@ export function computeFollowRevealScale(
   lagPx: number,
   capacityPx: number,
   constrained = false,
-  tuning: StreamDebugTuning = DEFAULT_STREAM_DEBUG_TUNING,
+  tuning: StreamDebugTuning = DEFAULT_STREAM_PRODUCTION_TUNING,
 ): number {
   if (constrained) return tuning.backpressureMinScale
   if (!Number.isFinite(capacityPx)) return 1
@@ -381,7 +381,7 @@ export interface FollowGlideStep {
 export function computeFollowStep(
   dtMs: number,
   input: FollowGlideInput,
-  tuning: StreamDebugTuning = DEFAULT_STREAM_DEBUG_TUNING,
+  tuning: StreamDebugTuning = DEFAULT_STREAM_PRODUCTION_TUNING,
 ): FollowGlideStep {
   if (input.lag <= 0.1 || dtMs <= 0) {
     return { advancePx: 0, lerpStep: 0, velocityPxPerSec: 0 }

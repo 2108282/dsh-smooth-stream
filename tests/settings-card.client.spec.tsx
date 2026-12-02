@@ -19,7 +19,7 @@ import {
   type StreamDebugSettingsView,
   type StreamSettingsView,
 } from '../src/settings-api.ts'
-import { DEFAULT_STREAM_DEBUG_TUNING } from '../src/settings.ts'
+import { DEFAULT_STREAM_DEBUG_TUNING, DEFAULT_STREAM_PRODUCTION_TUNING } from '../src/settings.ts'
 
 afterEach(() => {
   cleanup()
@@ -210,7 +210,7 @@ describe('smooth-stream settings card', () => {
     expect(debugRuntime.activeTuning()).toEqual(tuning)
     face.discard()
     face.edit({ debugTuningEnabled: false })
-    expect(debugRuntime.activeTuning()).toEqual(DEFAULT_STREAM_DEBUG_TUNING)
+    expect(debugRuntime.activeTuning()).toEqual(DEFAULT_STREAM_PRODUCTION_TUNING)
     face.discard()
     expect(debugRuntime.activeTuning()).toEqual(tuning)
     card.rerender(<SmoothStreamCard {...cardProps(face)} />)

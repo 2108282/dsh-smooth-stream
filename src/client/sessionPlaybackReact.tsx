@@ -13,7 +13,11 @@ import { usePlaybackDomText } from './usePlaybackDomText.ts'
 import { reasoningSummary, reasoningPreviewProjection, visibleReasoningText } from './reasoningPlayback.ts'
 import { debugRuntime } from './debugRuntime.ts'
 import { notifyFollowCommit } from './teleprompterGlide.ts'
-import { DEFAULT_STREAM_SETTINGS, DEFAULT_STREAM_DEBUG_TUNING, type StreamSettings } from '../settings.ts'
+import {
+  DEFAULT_STREAM_SETTINGS,
+  DEFAULT_STREAM_PRODUCTION_TUNING,
+  type StreamSettings,
+} from '../settings.ts'
 import { alignStreamOrder, STREAM_ORDER_DATA_KEY, type StreamOrderData } from './streamOrder.ts'
 
 type RenderSlot = (name: string, props: Record<string, unknown>, ...args: unknown[]) => ReactNode
@@ -41,6 +45,17 @@ interface PlaybackBlockIdentity {
 }
 interface SourceSegment extends PlaybackSegment { live: boolean }
 const EMPTY_SOURCE_IDS: readonly string[] = []
+interface AssistantBlockProbe {
+  index: number
+  kind: string
+  phase: string
+  placeholder: boolean
+  sourceUnits: number
+  projectedUnits: number
+}
+const subscribeDiagnostics = (listener: () => void): (() => void) => debugRuntime.subscribe(listener)
+const readDiagnosticActive = (): boolean => debugRuntime.getSnapshot().diagnosticActive
+
 function sameSource(left: SourceSegment, right: SourceSegment): boolean {
   return left.id === right.id && left.text === right.text && left.sealed === right.sealed
     && left.hidden === right.hidden && left.live === right.live && left.generation === right.generation
@@ -561,7 +576,7 @@ function SessionPlaybackFlowScope({ Inner, props, settings, managedNodeKinds, bu
   const preferences = useSyncExternalStore(settings.subscribe, settings.getSnapshot, settings.getSnapshot)
   const runtimeTuning = useSyncExternalStore(debugRuntime.subscribe, debugRuntime.activeTuning, debugRuntime.activeTuning)
   const tuning = debugRuntime.getSnapshot().available ? runtimeTuning
-    : preferences.debugTuningEnabled ? preferences.debugTuning : DEFAULT_STREAM_DEBUG_TUNING
+    : preferences.debugTuningEnabled ? preferences.debugTuning : DEFAULT_STREAM_PRODUCTION_TUNING
   // The event baseline is session-scoped. Active transitions freeze provenance
   // in place rather than rebuilding it from the whole loaded event window.
   const baseline = useMemo(() => createEntryBaseline(String(props.sessionId)), [])
@@ -818,6 +833,7 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
   const subscribe = useCallback((listener: () => void) =>
     scope.playback.subscribeSourceChanges(playbackIds, listener), [scope, playbackIds])
   useSyncExternalStore(subscribe, read, read)
+  const diagnosticActive = useSyncExternalStore(subscribeDiagnostics, readDiagnosticActive, readDiagnosticActive)
   const isStatic = !scope.active || liveIds.length === 0
   const nativeEntered = useRef(false)
   const disclosureControls = isStatic ? EMPTY_SOURCE_IDS : node.data.blocks.flatMap((block, index) => {
@@ -888,9 +904,18 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
     }
   }, [officialDisclosure, ownerKey, scope, reasoningPending, reasoningShape, isStatic])
   const projected: AssistantBlock[] = isStatic ? [...node.data.blocks] : []
+  const blockProbe: AssistantBlockProbe[] = []
   let pending = false
   let entered = isStatic
   const sealed = sealedBlocks(node)
+  if (isStatic) for (const [index, block] of node.data.blocks.entries()) {
+    if (block.kind === 'tool-call') continue
+    if (owner.groupPart === 'reasoning' && block.kind !== 'reasoning') continue
+    if (owner.groupPart === 'response' && block.kind === 'reasoning') continue
+    const text = block.kind === 'text' || block.kind === 'reasoning' ? block.text : ''
+    blockProbe.push({ index, kind: block.kind, phase: 'static', placeholder: false,
+      sourceUnits: text.length, projectedUnits: text.length })
+  }
   if (!isStatic) for (const [index, block] of node.data.blocks.entries()) {
     const relevant = owner.groupPart === 'reasoning' ? block.kind === 'reasoning'
       : owner.groupPart === 'response' ? block.kind !== 'reasoning' : true
@@ -903,6 +928,9 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
         entered ||= !isLive || display?.entered === true
         projected.push(block)
       } else projected.push({ kind: 'text', text: '' })
+      blockProbe.push({ index, kind: block.kind,
+        phase: !isLive ? 'native' : display?.entered ? 'entered' : 'queued',
+        placeholder: isLive && display?.entered !== true, sourceUnits: 0, projectedUnits: 0 })
       continue
     }
     const baseline = scope.baseline.readBlock({ turn: node.data.turn, step: node.data.step,
@@ -936,7 +964,60 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
           : admitted ? `<signature>${id}</signature>\u200B` : ''
     projected.push(!admitted ? { kind: 'text', text: '' }
       : block.kind === 'text' || block.kind === 'reasoning' ? { ...block, text } : block)
+    const sourceText = block.kind === 'text' || block.kind === 'reasoning' ? block.text : ''
+    const phase = !isLive ? 'native' : !admitted ? 'queued'
+      : text.length === 0 ? 'entered-empty'
+        : visibleDisplay.pending ? 'revealing' : 'complete'
+    blockProbe.push({ index, kind: block.kind, phase, placeholder: !admitted,
+      sourceUnits: sourceText.length, projectedUnits: text.length })
   }
+  const blockProbeRef = useRef<readonly AssistantBlockProbe[]>([])
+  blockProbeRef.current = blockProbe
+  const blockProbeKey = JSON.stringify(blockProbe.map(({ index, kind, phase, placeholder }) => [index, kind, phase, placeholder]))
+  const placeholderCount = blockProbe.reduce((count, block) => count + Number(block.placeholder), 0)
+  useLayoutEffect(() => {
+    // Historical/static rows are deliberately omitted: the probe targets only
+    // blocks that can be waiting in this session's playback queue.
+    if (!diagnosticActive || isStatic) return
+    const row = root.current ?? resolveRoot()
+    if (row === null) return
+    const recordLayout = (mode: string, measuredRowHeight?: number): void => {
+      const currentPort = row.closest<HTMLElement>('[data-conversation-scroll]')
+      const currentFlow = currentPort?.querySelector<HTMLElement>('[data-chat-transcript]')
+        ?? currentPort?.querySelector<HTMLElement>('[data-chat-flow]') ?? null
+      const rowHeightPx = measuredRowHeight ?? row.getBoundingClientRect().height
+      const flowHeightPx = currentFlow?.getBoundingClientRect().height
+      const scrollHeightPx = currentPort?.scrollHeight
+      const scrollTopPx = currentPort?.scrollTop
+      const clientHeightPx = currentPort?.clientHeight
+      debugRuntime.recordDiagnostic('assistant-layout', {
+        event: `assistant-layout:${node.data.turn}:${node.data.step}:${mode}`,
+        mode, turn: node.data.turn, step: node.data.step,
+        pendingNodes: blockProbeRef.current.filter(block => block.placeholder).length,
+        records: blockProbeRef.current.length,
+        ...(rowHeightPx === undefined ? {} : { rowHeightPx }),
+        ...(flowHeightPx === undefined ? {} : { flowHeightPx }),
+        ...(scrollHeightPx === undefined ? {} : { scrollHeightPx }),
+        ...(scrollTopPx === undefined ? {} : { scrollTopPx }),
+        ...(clientHeightPx === undefined ? {} : { clientHeightPx }),
+        followReservePx: debugRuntime.getSnapshot().metrics.followReservePx,
+      })
+    }
+    for (const block of blockProbeRef.current) debugRuntime.recordDiagnostic('assistant-block', {
+      event: `assistant-block:${node.data.turn}:${node.data.step}:${block.index}:${block.phase}`,
+      turn: node.data.turn, step: node.data.step, blockIndex: block.index, blockKind: block.kind,
+      blockPhase: block.phase, sourceUnits: block.sourceUnits, projectedUnits: block.projectedUnits,
+      placeholderCount,
+    })
+    recordLayout('projection')
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(entries => {
+      const entry = entries.find(candidate => candidate.target === row)
+      recordLayout('resize', entry?.contentRect.height)
+    })
+    observer.observe(row)
+    return () => observer.disconnect()
+  }, [diagnosticActive, isStatic, blockProbeKey, node.data.turn, node.data.step, resolveRoot, placeholderCount])
   nativeEntered.current ||= isStatic || entered
   mountedReasoning.current = isStatic ? [] : projected.flatMap((block, index) => block.kind === 'reasoning' && block.text.trim() !== ''
     && (owner.groupPart === undefined || owner.groupPart === 'reasoning') ? [ids[index]!] : [])

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DebugPanel, type DebugPanelProps } from '../src/client/DebugPanel.tsx'
 import { debugRuntime, type DebugPanelFace, type DebugRuntimeState } from '../src/client/debugRuntime.ts'
 import { en } from '../src/client/locales.ts'
-import { DEFAULT_STREAM_DEBUG_TUNING } from '../src/settings.ts'
+import { DEFAULT_STREAM_DEBUG_TUNING, DEFAULT_STREAM_PRODUCTION_TUNING } from '../src/settings.ts'
 
 afterEach(() => {
   cleanup()
@@ -85,10 +85,10 @@ describe('render diagnostics panel', () => {
     debugRuntime.edit({ debugEnabled: false })
     expect(debugRuntime.activeTuning()).toEqual(tuning)
     debugRuntime.edit({ debugTuningEnabled: false })
-    expect(debugRuntime.activeTuning()).toEqual(DEFAULT_STREAM_DEBUG_TUNING)
+    expect(debugRuntime.activeTuning()).toEqual(DEFAULT_STREAM_PRODUCTION_TUNING)
     expect(debugRuntime.tuning()).toEqual(tuning)
     debugRuntime.edit({ debugEnabled: true })
-    expect(debugRuntime.activeTuning()).toEqual(DEFAULT_STREAM_DEBUG_TUNING)
+    expect(debugRuntime.activeTuning()).toEqual(DEFAULT_STREAM_PRODUCTION_TUNING)
   })
 
   it('publishes a cadence-only settings update and keeps explicit tuning off', () => {
@@ -100,7 +100,7 @@ describe('render diagnostics panel', () => {
     debugRuntime.syncSettings({ ...input, enabled: true, tuningEnabled: false })
     expect(debugRuntime.activeTuning().cadenceClamp).toBe(4)
     debugRuntime.syncSettings({ ...input, available: false })
-    expect(debugRuntime.activeTuning()).toEqual(DEFAULT_STREAM_DEBUG_TUNING)
+    expect(debugRuntime.activeTuning()).toEqual(DEFAULT_STREAM_PRODUCTION_TUNING)
   })
 
   it('clears stale measurements whenever diagnostics are toggled or a source stops', () => {

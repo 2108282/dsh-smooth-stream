@@ -34,8 +34,22 @@ export interface StreamDebugTuning {
   backpressureMinScale: number
 }
 
-/** Defaults preserve the production engine exactly. */
+/** Values shown by the diagnostics panel and used by its reset action. */
 export const DEFAULT_STREAM_DEBUG_TUNING: StreamDebugTuning = {
+  revealScale: 0.95,
+  queuePressure: 1.2,
+  maxRevealCps: 330,
+  cadenceClamp: 16,
+  springStiffness: 90,
+  springDamping: 50,
+  springMass: 1.2,
+  runwayPx: 0,
+  reserveResponseMs: 330,
+  backpressureMinScale: 1,
+}
+
+/** Production behavior retained while optional physical tuning is disabled. */
+export const DEFAULT_STREAM_PRODUCTION_TUNING: StreamDebugTuning = {
   revealScale: 1,
   queuePressure: 0.85,
   maxRevealCps: 600,

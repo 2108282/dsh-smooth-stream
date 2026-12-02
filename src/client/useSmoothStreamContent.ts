@@ -14,7 +14,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { DEFAULT_STREAM_DEBUG_TUNING, type StreamDebugTuning } from '../settings.ts'
+import { DEFAULT_STREAM_PRODUCTION_TUNING, type StreamDebugTuning } from '../settings.ts'
 import { debugRuntime } from './debugRuntime.ts'
 
 export type StreamSmoothingPreset = 'realtime' | 'balanced' | 'silky'
@@ -119,7 +119,7 @@ export function computeAdaptiveQueueStep(
   dtMs: number,
   debt: number,
   revealScale = 1,
-  tuning: StreamDebugTuning = DEFAULT_STREAM_DEBUG_TUNING,
+  tuning: StreamDebugTuning = DEFAULT_STREAM_PRODUCTION_TUNING,
   retainDebt = false,
 ): AdaptiveQueueStep {
   if (backlog <= 0 || dtMs <= 0) return { revealChars: 0, debt: 0, speedCps: 0 }

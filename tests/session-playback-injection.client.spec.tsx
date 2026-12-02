@@ -18,6 +18,7 @@ import * as followHost from '../src/client/FollowHost.tsx'
 import type { SettingsSource } from '../src/client/flowPresentationAdapter.tsx'
 import { apply, inject } from '../src/client/index.ts'
 import { reasoningSummary, visibleReasoningText } from '../src/client/reasoningPlayback.ts'
+import { debugRuntime } from '../src/client/debugRuntime.ts'
 import { DEFAULT_STREAM_SETTINGS, type StreamSettings } from '../src/settings.ts'
 import { STREAM_ORDER_DATA_KEY, streamOrderDefinition, type StreamOrderData } from '../src/client/streamOrder.ts'
 
@@ -51,6 +52,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup()
+  if (debugRuntime.diagnosticsActive()) debugRuntime.stopDiagnostics()
   await Promise.resolve()
   for (const dispose of baselineDisposers.splice(0).reverse()) dispose()
   localStorage.clear()
@@ -1662,6 +1664,41 @@ describe('session playback injected into the official flow and keyed renderers',
     expect(row(view.container, 'tool:1')).toBeNull()
     await publish(backlog, true)
     await until(() => row(view.container, 'tool:1') !== null)
+  })
+
+  it('captures queued empty Assistant block placeholders and layout without capturing reply text', async () => {
+    const f = fixture({ markdown: true })
+    const view = render(f.tree())
+    await act(async () => { debugRuntime.startDiagnostics() })
+    expect(debugRuntime.diagnosticsActive()).toBe(true)
+    const privateReply = 'probe-secret-never-export-this-text'
+    const blocks: AssistantBlock[] = [
+      { kind: 'text', text: `visible head ${privateReply}` },
+      { kind: 'text', text: 'queued second block '.repeat(8) },
+      { kind: 'text', text: 'queued third block '.repeat(8) },
+    ]
+    await act(async () => {
+      f.set([assistant('assistant:1', '', { status: 'running', sealed: [false, false, false], blocks })])
+      view.rerender(f.tree())
+    })
+    await paint(1)
+    expect(text(view.container, 'assistant:1', 1)).toBe('')
+    expect(text(view.container, 'assistant:1', 2)).toBe('')
+
+    const capture = debugRuntime.stopDiagnostics()
+    if (capture === null) throw new Error('expected an active layout diagnostic capture')
+    const samples = capture.samples
+    expect(samples).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        kind: 'assistant-block', turn: 1, step: 1, blockIndex: 1,
+        blockKind: 'text', blockPhase: 'queued', placeholderCount: 2,
+      }),
+      expect.objectContaining({
+        kind: 'assistant-layout', turn: 1, step: 1, mode: 'projection',
+        pendingNodes: 2, records: 3,
+      }),
+    ]))
+    expect(JSON.stringify(capture)).not.toContain(privateReply)
   })
 
   it.each(['visibility', 'native'] as const)('keeps a completed tool idle while post-tool text resumes after %s events', async (channel: 'visibility' | 'native') => {

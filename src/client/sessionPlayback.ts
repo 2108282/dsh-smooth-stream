@@ -1,4 +1,4 @@
-import { DEFAULT_STREAM_DEBUG_TUNING, type StreamDebugTuning } from '../settings.ts'
+import { DEFAULT_STREAM_PRODUCTION_TUNING, DEFAULT_STREAM_DEBUG_TUNING, type StreamDebugTuning } from '../settings.ts'
 
 export interface PlaybackSegment {
   id: string
@@ -119,7 +119,7 @@ export class SessionPlayback {
   private charsPerSecond = DEFAULT_CHARS_PER_SECOND
   private revealScale = 1
   private maxLagChars = DEFAULT_MAX_LAG_CHARS
-  private tuning: StreamDebugTuning = { ...DEFAULT_STREAM_DEBUG_TUNING }
+  private tuning: StreamDebugTuning = { ...DEFAULT_STREAM_PRODUCTION_TUNING }
   private readonly owners = new Map<string, Map<string, PlaybackSegment>>()
   /** Reverse membership uses owner registration order, not source insertion order. */
   private readonly sourceOwners = new Map<string, Set<string>>()

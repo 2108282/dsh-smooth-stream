@@ -9,6 +9,7 @@
 import { createSnapshotStore, type SnapshotStore } from './clientStore.ts'
 import {
   DEFAULT_STREAM_DEBUG_TUNING,
+  DEFAULT_STREAM_PRODUCTION_TUNING,
   type StreamDebugTuning,
   type StreamSettings,
 } from '../settings.ts'
@@ -88,7 +89,7 @@ export interface DiagnosticCapture {
 
 export interface DiagnosticSample {
   readonly atMs: number
-  readonly kind: 'lifecycle' | 'raf' | 'text-frame' | 'follow-frame' | 'text-queue'
+  readonly kind: 'lifecycle' | 'raf' | 'text-frame' | 'follow-frame' | 'text-queue' | 'assistant-block' | 'assistant-layout'
   readonly event?: string
   readonly gapMs?: number
   readonly durationMs?: number
@@ -96,6 +97,22 @@ export interface DiagnosticSample {
   readonly pendingNodes?: number
   readonly records?: number
   readonly mode?: string
+  /** Assistant source identity and projection state; never includes source text. */
+  readonly turn?: number
+  readonly step?: number
+  readonly blockIndex?: number
+  readonly blockKind?: string
+  readonly blockPhase?: string
+  readonly sourceUnits?: number
+  readonly projectedUnits?: number
+  readonly placeholderCount?: number
+  /** Browser geometry sampled only during an explicit diagnostic capture. */
+  readonly rowHeightPx?: number
+  readonly flowHeightPx?: number
+  readonly scrollHeightPx?: number
+  readonly scrollTopPx?: number
+  readonly clientHeightPx?: number
+  readonly followReservePx?: number
 }
 
 const DIAGNOSTIC_SAMPLE_LIMIT = 240
@@ -283,7 +300,7 @@ export const debugRuntime = {
 
   /** Saved physical parameters are independent of HUD instrumentation. */
   activeTuning(): StreamDebugTuning {
-    return store.getSnapshot().tuningEnabled ? store.getSnapshot().tuning : DEFAULT_STREAM_DEBUG_TUNING
+    return store.getSnapshot().tuningEnabled ? store.getSnapshot().tuning : DEFAULT_STREAM_PRODUCTION_TUNING
   },
 
   bindSettings(nextActions: DebugSettingsActions | undefined): () => void {
@@ -469,7 +486,8 @@ export const debugRuntime = {
     if (diagnosticStartedAt === null) return
     const timestamp = now()
     const sampleKey = values.event === undefined ? kind : `${kind}:${values.event}`
-    const previous = diagnosticLastSampleAt.get(sampleKey) ?? 0
+    const previous = diagnosticLastSampleAt.get(sampleKey)
+      ?? (kind === 'assistant-block' || kind === 'assistant-layout' ? Number.NEGATIVE_INFINITY : 0)
     if (kind !== 'lifecycle' && timestamp - previous < DIAGNOSTIC_FRAME_INTERVAL_MS) return
     diagnosticLastSampleAt.set(sampleKey, timestamp)
     pushDiagnostic({ atMs: timestamp - diagnosticStartedAt, kind, ...values })

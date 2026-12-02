@@ -33,7 +33,7 @@ import {
 } from '../src/client/useSmoothStreamContent.ts'
 import { apply, inject } from '../src/client/index.ts'
 import { DEFAULT_STREAM_CONFIG, STREAM_BOOT_GLOBAL } from '../src/config.ts'
-import { DEFAULT_STREAM_DEBUG_TUNING } from '../src/settings.ts'
+import { DEFAULT_STREAM_DEBUG_TUNING, DEFAULT_STREAM_PRODUCTION_TUNING } from '../src/settings.ts'
 import { debugRuntime } from '../src/client/debugRuntime.ts'
 import { Config } from '../src/plugin.ts'
 
@@ -585,7 +585,7 @@ describe('conversation follow', () => {
       writable: true,
       dirty: false,
       status: 'ready',
-      tuning: DEFAULT_STREAM_DEBUG_TUNING,
+      tuning: DEFAULT_STREAM_PRODUCTION_TUNING,
     })
     const view = render(
       <div data-conversation-scroll>
@@ -1148,16 +1148,16 @@ describe('computeQueueReveal', () => {
       return total
     }
     expect(integrate(0.55)).toBeCloseTo(integrate(1) * 0.55, 0)
-    expect(integrate(1)).toBe(120 * DEFAULT_STREAM_DEBUG_TUNING.cadenceClamp)
+    expect(integrate(1)).toBe(120 * DEFAULT_STREAM_PRODUCTION_TUNING.cadenceClamp)
     const slowed = computeAdaptiveQueueStep(6000, 1000, 0, 0.55)
     const resumed = computeAdaptiveQueueStep(6000, 1000 / 60, slowed.debt)
-    expect(resumed.revealChars).toBe(DEFAULT_STREAM_DEBUG_TUNING.cadenceClamp)
+    expect(resumed.revealChars).toBe(DEFAULT_STREAM_PRODUCTION_TUNING.cadenceClamp)
     expect(resumed.debt).toBeLessThan(1)
   })
 
   it('applies live diagnostics tuning without changing the production default', () => {
     const baseline = computeAdaptiveQueueStep(80, 1000 / 60, 0)
-    expect(computeAdaptiveQueueStep(80, 1000 / 60, 0, 1, DEFAULT_STREAM_DEBUG_TUNING)).toEqual(baseline)
+    expect(computeAdaptiveQueueStep(80, 1000 / 60, 0, 1, DEFAULT_STREAM_PRODUCTION_TUNING)).toEqual(baseline)
     // Compare reveal speed below the configured cadence ceiling. At the
     // production 4-char ceiling both rates correctly saturate at four.
     const tuning = { ...DEFAULT_STREAM_DEBUG_TUNING, cadenceClamp: 20 }

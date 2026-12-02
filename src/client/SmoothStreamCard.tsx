@@ -9,6 +9,7 @@ import { useState, useSyncExternalStore } from 'react'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import { debugRuntime } from './debugRuntime.ts'
+import { DEFAULT_STREAM_DEBUG_TUNING } from '../settings.ts'
 import { IconChevronDownOutlineRegular, IconRefreshOutlineRegular, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SmoothStreamCardController, SmoothStreamCardFace } from './smooth-stream-card-controller.ts'
 import { zh } from './locales.ts'
@@ -45,17 +46,7 @@ export function SmoothStreamCard(props: SmoothStreamCardProps) {
       keepStreamOnToolCall: true,
       debugEnabled: false,
       debugTuningEnabled: false,
-      debugTuning: {
-        revealScale: 1,
-        queuePressure: 0.8,
-        maxRevealCps: 360,
-        springStiffness: 140,
-        springDamping: 24,
-        springMass: 1,
-        runwayPx: 32,
-        reserveResponseMs: 180,
-        backpressureMinScale: 0.5,
-      },
+      debugTuning: DEFAULT_STREAM_DEBUG_TUNING,
       debugAvailable: false,
       version: undefined,
       installation: 'unmanaged' as const,

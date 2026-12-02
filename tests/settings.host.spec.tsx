@@ -123,6 +123,18 @@ describe('smooth-stream host settings', () => {
 
   it('defaults physical tuning off and validates the independent flag and cadence', async () => {
     expect(StreamSettingsSchema({} as typeof DEFAULT_STREAM_SETTINGS).debugTuningEnabled).toBe(false)
+    expect(DEFAULT_STREAM_SETTINGS.debugTuning).toEqual({
+      revealScale: 0.95,
+      queuePressure: 1.2,
+      maxRevealCps: 330,
+      cadenceClamp: 16,
+      springStiffness: 90,
+      springDamping: 50,
+      springMass: 1.2,
+      runwayPx: 0,
+      reserveResponseMs: 330,
+      backpressureMinScale: 1,
+    })
     const host = await mountHost(profileBaseUrl(`link:${process.cwd()}`))
     expect(await host.registration.handler(STREAM_SETTINGS_RPC.debugRead, {}, signal(), peer))
       .toMatchObject({ ok: true, value: { debugEnabled: false, debugTuningEnabled: false } })
