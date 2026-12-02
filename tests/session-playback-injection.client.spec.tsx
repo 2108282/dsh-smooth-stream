@@ -1666,39 +1666,71 @@ describe('session playback injected into the official flow and keyed renderers',
     await until(() => row(view.container, 'tool:1') !== null)
   })
 
-  it('captures queued empty Assistant block placeholders and layout without capturing reply text', async () => {
+  it.each(['7px', 'normal', '10%'])('captures queued empty Assistant block placeholders and layout without capturing reply text (gap %s)', async (parentGap: string) => {
     const f = fixture({ markdown: true })
-    const view = render(f.tree())
-    await act(async () => { debugRuntime.startDiagnostics() })
-    expect(debugRuntime.diagnosticsActive()).toBe(true)
-    const privateReply = 'probe-secret-never-export-this-text'
-    const blocks: AssistantBlock[] = [
-      { kind: 'text', text: `visible head ${privateReply}` },
-      { kind: 'text', text: 'queued second block '.repeat(8) },
-      { kind: 'text', text: 'queued third block '.repeat(8) },
-    ]
-    await act(async () => {
-      f.set([assistant('assistant:1', '', { status: 'running', sealed: [false, false, false], blocks })])
-      view.rerender(f.tree())
-    })
-    await paint(1)
-    expect(text(view.container, 'assistant:1', 1)).toBe('')
-    expect(text(view.container, 'assistant:1', 2)).toBe('')
+    const port = document.createElement('div')
+    port.setAttribute('data-conversation-scroll', '')
+    const flow = document.createElement('div')
+    flow.setAttribute('data-chat-flow', '')
+    port.append(flow)
+    document.body.append(port)
+    const view = render(f.tree(), { container: flow })
+    try {
+      const privateReply = 'probe-secret-never-export-this-text'
+      const firstBlock = `visible head ${privateReply}`
+      await act(async () => {
+        f.set([assistant('assistant:1', firstBlock, { status: 'running', sealed: [true] })])
+        view.rerender(f.tree())
+      })
+      await until(() => text(view.container, 'assistant:1') === firstBlock)
+      const renderedRow = row(view.container, 'assistant:1')
+      if (renderedRow === null) throw new Error('expected the admitted Assistant row')
+      renderedRow.style.marginTop = '12px'
+      renderedRow.style.marginBottom = '5px'
+      renderedRow.parentElement!.style.rowGap = parentGap
+      vi.spyOn(renderedRow, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 140, 320, 0))
+      vi.spyOn(flow, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 320, 200))
+      await act(async () => { debugRuntime.startDiagnostics() })
+      expect(debugRuntime.diagnosticsActive()).toBe(true)
+      // The capture-start render emits the first projection sample; leave the
+      // per-event diagnostic throttle window before publishing queued blocks.
+      timestamp += 110
+      const blocks: AssistantBlock[] = [
+        { kind: 'text', text: firstBlock },
+        { kind: 'text', text: 'queued second block '.repeat(8) },
+        { kind: 'text', text: 'queued third block '.repeat(8) },
+      ]
+      await act(async () => {
+        f.set([assistant('assistant:1', '', { status: 'running', sealed: [false, false, false], blocks })])
+        view.rerender(f.tree())
+      })
+      await paint(1)
+      expect(text(view.container, 'assistant:1', 1)).toBe('')
+      expect(text(view.container, 'assistant:1', 2)).toBe('')
 
-    const capture = debugRuntime.stopDiagnostics()
-    if (capture === null) throw new Error('expected an active layout diagnostic capture')
-    const samples = capture.samples
-    expect(samples).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        kind: 'assistant-block', turn: 1, step: 1, blockIndex: 1,
-        blockKind: 'text', blockPhase: 'queued', placeholderCount: 2,
-      }),
-      expect.objectContaining({
-        kind: 'assistant-layout', turn: 1, step: 1, mode: 'projection',
-        pendingNodes: 2, records: 3,
-      }),
-    ]))
-    expect(JSON.stringify(capture)).not.toContain(privateReply)
+      const capture = debugRuntime.stopDiagnostics()
+      if (capture === null) throw new Error('expected an active layout diagnostic capture')
+      const samples = capture.samples
+      expect(samples).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'assistant-block', turn: 1, step: 1, blockIndex: 1,
+          blockKind: 'text', blockPhase: 'queued', placeholderCount: 2,
+        }),
+        expect.objectContaining({
+          kind: 'assistant-layout', turn: 1, step: 1, mode: 'projection',
+          pendingNodes: 2, records: 3, rowTopInFlowPx: 40,
+          rowMarginTopPx: 12, rowMarginBottomPx: 5,
+        }),
+      ]))
+      const layout = samples.find(sample => sample.kind === 'assistant-layout' && sample.pendingNodes === 2)
+      if (parentGap === '7px') expect(layout).toHaveProperty('parentRowGapPx', 7)
+      else expect(layout).not.toHaveProperty('parentRowGapPx')
+      expect(JSON.stringify(capture)).not.toContain(privateReply)
+    } finally {
+      if (debugRuntime.diagnosticsActive()) debugRuntime.stopDiagnostics()
+      view.unmount()
+      port.remove()
+    }
   })
 
   it.each(['visibility', 'native'] as const)('keeps a completed tool idle while post-tool text resumes after %s events', async (channel: 'visibility' | 'native') => {

@@ -108,6 +108,10 @@ export interface DiagnosticSample {
   readonly placeholderCount?: number
   /** Browser geometry sampled only during an explicit diagnostic capture. */
   readonly rowHeightPx?: number
+  readonly rowTopInFlowPx?: number
+  readonly rowMarginTopPx?: number
+  readonly rowMarginBottomPx?: number
+  readonly parentRowGapPx?: number
   readonly flowHeightPx?: number
   readonly scrollHeightPx?: number
   readonly scrollTopPx?: number

@@ -985,8 +985,20 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
       const currentPort = row.closest<HTMLElement>('[data-conversation-scroll]')
       const currentFlow = currentPort?.querySelector<HTMLElement>('[data-chat-transcript]')
         ?? currentPort?.querySelector<HTMLElement>('[data-chat-flow]') ?? null
-      const rowHeightPx = measuredRowHeight ?? row.getBoundingClientRect().height
-      const flowHeightPx = currentFlow?.getBoundingClientRect().height
+      const rowRect = row.getBoundingClientRect()
+      const flowRect = currentFlow?.getBoundingClientRect()
+      const rowStyle = getComputedStyle(row)
+      const parentStyle = row.parentElement === null ? undefined : getComputedStyle(row.parentElement)
+      const rowHeightPx = measuredRowHeight ?? rowRect.height
+      const flowHeightPx = flowRect?.height
+      // A zero-height row may still leave sibling spacing through its margins
+      // or the parent's flex/grid gap; record those separately from its box.
+      const rowTopInFlowPx = flowRect === undefined ? undefined : rowRect.top - flowRect.top
+      const rowMarginTopPx = Number.parseFloat(rowStyle.marginTop)
+      const rowMarginBottomPx = Number.parseFloat(rowStyle.marginBottom)
+      // Unsupported, normal and unresolved percentage/calc gaps are not pixels.
+      const parentRowGap = parentStyle?.rowGap?.trim()
+      const parentRowGapPx = parentRowGap?.endsWith('px') ? Number.parseFloat(parentRowGap) : Number.NaN
       const scrollHeightPx = currentPort?.scrollHeight
       const scrollTopPx = currentPort?.scrollTop
       const clientHeightPx = currentPort?.clientHeight
@@ -996,6 +1008,10 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
         pendingNodes: blockProbeRef.current.filter(block => block.placeholder).length,
         records: blockProbeRef.current.length,
         ...(rowHeightPx === undefined ? {} : { rowHeightPx }),
+        ...(rowTopInFlowPx === undefined ? {} : { rowTopInFlowPx }),
+        ...(Number.isFinite(rowMarginTopPx) ? { rowMarginTopPx } : {}),
+        ...(Number.isFinite(rowMarginBottomPx) ? { rowMarginBottomPx } : {}),
+        ...(Number.isFinite(parentRowGapPx) ? { parentRowGapPx } : {}),
         ...(flowHeightPx === undefined ? {} : { flowHeightPx }),
         ...(scrollHeightPx === undefined ? {} : { scrollHeightPx }),
         ...(scrollTopPx === undefined ? {} : { scrollTopPx }),
