@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
 import { Context } from '@deepseek-ai/cordis'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { MarkdownDelegateProvider, MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -21,6 +22,7 @@ import { reasoningSummary, visibleReasoningText } from '../src/client/reasoningP
 import { debugRuntime } from '../src/client/debugRuntime.ts'
 import { DEFAULT_STREAM_SETTINGS, type StreamSettings } from '../src/settings.ts'
 import { STREAM_ORDER_DATA_KEY, streamOrderDefinition, type StreamOrderData } from '../src/client/streamOrder.ts'
+import projectionCss from '../src/client/SessionPlaybackAssistant.module.css'
 
 type SourceNode = ChatConversationViewNode
 type AssistantOwner = ChatNodeViewProps<'assistant-step'>
@@ -106,6 +108,9 @@ const { ConversationNodeAssembler } = await vi.importActual<{
 }>('@deepseek-ai/dsh-client-ui-conversation/src/client/conversation/assembler.ts')
 const { assistantDefinition } = await vi.importActual<{ assistantDefinition: ConversationNodeDefinition }>(
   '@deepseek-ai/dsh-client-ui-chat/src/client/conversation-nodes/assistant.ts')
+const { AssistantMarkdown } = await vi.importActual<{
+  AssistantMarkdown: ComponentType<Record<string, unknown>>
+}>('@deepseek-ai/dsh-client-ui-chat/src/client/chat/AssistantMarkdown.tsx')
 
 /** Retirement must replay the shipped assembler, rather than append a durable event beside live chunks. */
 function retiringAssistant(answer: string) {
@@ -206,7 +211,7 @@ function entry(key: string, groupPart?: string): Entry {
 }
 
 /** Only the shipped Inner renderers are replaced; all admission, projection and clocks are real. */
-function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolean; markdown?: boolean; children?: boolean; cold?: boolean; nativeSeats?: boolean; groupSelectors?: boolean; managedKinds?: readonly string[]; settings?: Partial<StreamSettings>; reasoningDelta?: (text: string) => string } = {}) {
+function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolean; markdown?: boolean; officialMarkdown?: boolean; children?: boolean; cold?: boolean; nativeSeats?: boolean; groupSelectors?: boolean; managedKinds?: readonly string[]; settings?: Partial<StreamSettings>; reasoningDelta?: (text: string) => string } = {}) {
   const source = cell(new Map<string, SourceNode>())
   let sessionId = 'single-clock-session'
   type WireEntry = EntryBaselineWindow['entries'][number]
@@ -338,6 +343,10 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
       createElement('svg', { 'data-card-icon': node.key }),
       createElement('header', null, (node.data as { root?: { text?: string } }).root?.text ?? `complete ${node.key}`),
       createElement('button', null, 'official action'))
+    if (options.officialMarkdown) return createElement(AssistantMarkdown, {
+      ...props, blocks: node.data.blocks, streaming: node.data.status === 'running',
+      usePresentation: (select: (policy: Record<string, boolean>) => unknown) => select({ settledReasoningPreview: true }),
+    })
     return createElement('article', { 'data-node': node.key, 'data-part': props.groupPart, 'data-status': node.data.status, 'data-mounted': String(mounted) },
       ...node.data.blocks.map((block, index) => {
         if (props.groupPart === 'reasoning' && block.kind !== 'reasoning') return null
@@ -1664,6 +1673,83 @@ describe('session playback injected into the official flow and keyed renderers',
     expect(row(view.container, 'tool:1')).toBeNull()
     await publish(backlog, true)
     await until(() => row(view.container, 'tool:1') !== null)
+  })
+
+  it.each([' ', '\n', 'a'])('removes only rendered-empty official Markdown blocks from layout (single character %j)', async (single: string) => {
+    const style = document.createElement('style')
+    // Vitest resolves CSS Modules without injecting them into jsdom. Apply the
+    // production selector to the actual shipped AssistantMarkdown DOM here.
+    style.textContent = readFileSync('src/client/SessionPlaybackAssistant.module.css', 'utf8')
+      .replaceAll('.projectionAnchor', `.${projectionCss.projectionAnchor}`)
+    document.head.append(style)
+    const f = fixture({ officialMarkdown: true, nativeSeats: true })
+    const view = render(f.tree())
+    try {
+      const tail = 'Visible tail paragraph. '.repeat(12)
+      const blocks: AssistantBlock[] = [
+        { kind: 'text', text: single }, { kind: 'text', text: '\n' }, { kind: 'text', text: tail },
+      ]
+      await act(async () => {
+        f.set([assistant('assistant:1', '', { status: 'running', sealed: [false, false, false], blocks })])
+        view.rerender(f.tree())
+      })
+      await until(() => view.container.querySelector('[data-session-playback-anchor]') !== null)
+      const anchor = view.container.querySelector<HTMLTemplateElement>('[data-session-playback-anchor]')
+      expect(anchor?.classList.contains(projectionCss.projectionAnchor!)).toBe(true)
+      const body = anchor?.nextElementSibling?.firstElementChild
+      if (body === null || body === undefined) throw new Error('expected the official AssistantMarkdown block column')
+      const wrappers = Array.from(body.children)
+      expect(wrappers).toHaveLength(3)
+      expect(wrappers.every(element => element.matches(':empty'))).toBe(single !== 'a')
+      expect(wrappers.map(element => getComputedStyle(element).display)).toEqual([single === 'a' ? 'block' : 'none', 'none', 'none'])
+
+      // Revealing changes the content of the same keyed Markdown components.
+      // Whitespace is retained in the projected data but paints no Markdown.
+      await act(async () => {
+        f.set([assistant('assistant:1', '', { status: 'running', sealed: [true, true, false], blocks })])
+        view.rerender(f.tree())
+      })
+      await until(() => {
+        const last = f.seenNodes.at(-1)?.node.data.blocks[2]
+        return last?.kind === 'text' && last.text === tail
+          && body.textContent === `${single === 'a' ? 'a' : ''}${tail.trimEnd()}`
+      })
+      expect(Array.from(body.children)).toEqual(wrappers)
+      expect(getComputedStyle(wrappers[0]!).display).toBe(single === 'a' ? 'block' : 'none')
+      expect(getComputedStyle(wrappers[1]!).display).toBe('none')
+      expect(getComputedStyle(wrappers[2]!).display).toBe('block')
+      expect(wrappers[2]!.querySelector('p')).not.toBeNull()
+      expect(f.seenNodes.at(-1)?.node.data.blocks.map(block => block.kind === 'text' ? block.text : '')).toEqual([single, '\n', tail])
+
+      const withCode = `${tail}\n\n\`\`\`ts\nconst value = 1\n\`\`\``
+      await act(async () => {
+        f.set([assistant('assistant:1', '', { status: 'running', sealed: [true, true, true], blocks: [
+          ...blocks.slice(0, 2), { kind: 'text', text: withCode },
+        ] })])
+        view.rerender(f.tree())
+      })
+      await until(() => {
+        const last = f.seenNodes.at(-1)?.node.data.blocks[2]
+        return last?.kind === 'text' && last.text === withCode
+      })
+      expect(Array.from(body.children)).toEqual(wrappers)
+      const code = wrappers[2]!.querySelector('pre')
+      expect(code?.textContent).toContain('const value = 1')
+      expect(code === null ? undefined : getComputedStyle(code).display).not.toBe('none')
+
+      // Disabling streaming removes only our scope, restoring native layout
+      // without deleting blocks or replacing their Markdown DOM instances.
+      await act(async () => { f.preferences.set({ ...f.preferences.getSnapshot(), enabled: false }) })
+      expect(anchor?.classList.contains(projectionCss.projectionAnchor!)).toBe(false)
+      expect(Array.from(body.children)).toEqual(wrappers)
+      expect(wrappers.map(element => getComputedStyle(element).display)).toEqual(['block', 'block', 'block'])
+      await act(async () => { f.preferences.set({ ...f.preferences.getSnapshot(), enabled: true }) })
+      expect(anchor?.classList.contains(projectionCss.projectionAnchor!)).toBe(true)
+      expect(getComputedStyle(wrappers[1]!).display).toBe('none')
+    } finally {
+      view.unmount()
+      style.remove()
+    }
   })
 
   it.each(['7px', 'normal', '10%'])('captures queued empty Assistant block placeholders and layout without capturing reply text (gap %s)', async (parentGap: string) => {

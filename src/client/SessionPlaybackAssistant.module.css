@@ -1,0 +1,8 @@
+/* The official AssistantMarkdown root follows this non-layout anchor. Its
+   first child is the block flex column: empty Markdown wrappers must keep
+   their keyed instances without contributing its 16px inter-block gap.
+   Match rendered emptiness, including whitespace that parses to no children;
+   paragraphs, code, images and reasoning contents are left untouched. */
+.projectionAnchor + div > div:first-child > div:empty {
+  display: none;
+}

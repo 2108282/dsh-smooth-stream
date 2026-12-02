@@ -19,6 +19,7 @@ import {
   type StreamSettings,
 } from '../settings.ts'
 import { alignStreamOrder, STREAM_ORDER_DATA_KEY, type StreamOrderData } from './streamOrder.ts'
+import css from './SessionPlaybackAssistant.module.css'
 
 type RenderSlot = (name: string, props: Record<string, unknown>, ...args: unknown[]) => ReactNode
 type AssistantProps = ChatNodeViewProps<'assistant-step'> & { renderSlot?: RenderSlot }
@@ -835,6 +836,8 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
   useSyncExternalStore(subscribe, read, read)
   const diagnosticActive = useSyncExternalStore(subscribeDiagnostics, readDiagnosticActive, readDiagnosticActive)
   const isStatic = !scope.active || liveIds.length === 0
+  const hadProjection = useRef(false)
+  hadProjection.current ||= !isStatic
   const nativeEntered = useRef(false)
   const disclosureControls = isStatic ? EMPTY_SOURCE_IDS : node.data.blocks.flatMap((block, index) => {
     if (block.kind !== 'reasoning') return []
@@ -1087,7 +1090,8 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
     revealScaleRef: scope.revealScale, controlScroll: scope.preferences.controlScroll, predictive: false,
   }) : null
   return createElement(Fragment, null,
-    createElement('template', { key: 'anchor', ref: anchorRef, 'data-session-playback-anchor': '' }),
+    createElement('template', { key: 'anchor', ref: anchorRef, 'data-session-playback-anchor': '',
+      className: scope.active && hadProjection.current ? css.projectionAnchor : undefined }),
     native,
     follow,
   )
