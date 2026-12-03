@@ -111,6 +111,9 @@ const { assistantDefinition } = await vi.importActual<{ assistantDefinition: Con
 const { AssistantMarkdown } = await vi.importActual<{
   AssistantMarkdown: ComponentType<Record<string, unknown>>
 }>('@deepseek-ai/dsh-client-ui-chat/src/client/chat/AssistantMarkdown.tsx')
+const { RetryNodeView } = await vi.importActual<{
+  RetryNodeView: ComponentType<Record<string, unknown>>
+}>('@deepseek-ai/dsh-client-ui-chat/src/client/chat/MessageItem.tsx')
 
 /** Retirement must replay the shipped assembler, rather than append a durable event beside live chunks. */
 function retiringAssistant(answer: string) {
@@ -211,7 +214,7 @@ function entry(key: string, groupPart?: string): Entry {
 }
 
 /** Only the shipped Inner renderers are replaced; all admission, projection and clocks are real. */
-function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolean; markdown?: boolean; officialMarkdown?: boolean; children?: boolean; cold?: boolean; nativeSeats?: boolean; groupSelectors?: boolean; managedKinds?: readonly string[]; settings?: Partial<StreamSettings>; reasoningDelta?: (text: string) => string } = {}) {
+function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolean; markdown?: boolean; officialMarkdown?: boolean; officialRetry?: boolean; children?: boolean; cold?: boolean; nativeSeats?: boolean; groupSelectors?: boolean; managedKinds?: readonly string[]; settings?: Partial<StreamSettings>; reasoningDelta?: (text: string) => string } = {}) {
   const source = cell(new Map<string, SourceNode>())
   let sessionId = 'single-clock-session'
   type WireEntry = EntryBaselineWindow['entries'][number]
@@ -302,7 +305,14 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
   const child = createElement('small', { 'data-testid': 'official-child' }, 'official child')
   const slot = vi.fn((name: string, props: Record<string, unknown>) => name === 'conversation.chat.reasoning.body'
     ? renderText(String(props.text ?? ''), Boolean(props.running)) : null)
-  const t = vi.fn((key: string) => `官方:${key}`)
+  const t = vi.fn((key: string, values?: Record<string, unknown>) => {
+    if (options.officialRetry && values !== undefined) {
+      if (key === 'message.retry.countdown') return `retry in ${values.seconds}s`
+      if (key === 'message.retry.title') return `${values.label} ${values.retry}/${values.maximum}`
+      if (key === 'message.retry.status') return `${values.label} ${values.retry}/${values.maximum} in ${values.seconds}s`
+    }
+    return `官方:${key}`
+  })
   const labels = { code: { copyLabel: 'Copy', copiedLabel: 'Copied' }, footnotes: 'Footnotes' }
   const renderText = (text: string, running: boolean) => options.markdown
     ? createElement(MarkdownDelegateProvider, { openFile: extras.openFile,
@@ -339,12 +349,14 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
     const { node } = props
     seenNodes.push(props)
     const [mounted] = useState(() => { mounts.push(node.key); return true })
+    if (options.officialRetry && (node.kind as string) === 'model-retry') return createElement(RetryNodeView, { ...props })
     if (node.kind !== 'assistant-step') return createElement('aside', { 'data-node': node.key },
       createElement('svg', { 'data-card-icon': node.key }),
       createElement('header', null, (node.data as { root?: { text?: string } }).root?.text ?? `complete ${node.key}`),
       createElement('button', null, 'official action'))
     if (options.officialMarkdown) return createElement(AssistantMarkdown, {
       ...props, blocks: node.data.blocks, streaming: node.data.status === 'running',
+      interrupted: node.data.status === 'interrupted',
       usePresentation: (select: (policy: Record<string, boolean>) => unknown) => select({ settledReasoningPreview: true }),
     })
     return createElement('article', { 'data-node': node.key, 'data-part': props.groupPart, 'data-status': node.data.status, 'data-mounted': String(mounted) },
@@ -673,6 +685,195 @@ describe('session playback injected into the official flow and keyed renderers',
     await until(() => row(view.container, following.key) !== null)
     expect(view.container.querySelector('[data-seat="assistant:2"]')).toBe(seat)
     expect(seat.matches(':empty')).toBe(false)
+  })
+
+  it('keeps an initially empty running assistant slot empty while its first live block waits', async () => {
+    const f = fixture({ officialMarkdown: true, nativeSeats: true })
+    const view = render(f.tree())
+    const head = (sealed: boolean) => assistant('assistant:1', 'earlier reply stays open', {
+      status: sealed ? 'settled' : 'running', sealed: [sealed],
+    })
+    const empty = assistant('assistant:2', '', { status: 'running', blocks: [] })
+    await act(async () => { f.set([head(false), empty]); view.rerender(f.tree()) })
+    const seat = view.container.querySelector('[data-seat="assistant:2"]')!
+    expect(seat.matches(':empty')).toBe(true)
+
+    const following = assistant(empty.key, 'first queued text', { status: 'running', sealed: [true] })
+    await act(async () => { f.set([head(false), following]); view.rerender(f.tree()) })
+    await paint(2)
+    expect(seat.matches(':empty')).toBe(true)
+    expect(f.playback()!.playback.read(JSON.stringify([empty.key, 'wire:0'])))
+      .toMatchObject({ text: '', entered: false, pending: true })
+
+    await act(async () => { f.set([head(true), following]); view.rerender(f.tree()) })
+    await until(() => seat.textContent === 'first queued text')
+    expect(view.container.querySelector('[data-seat="assistant:2"]')).toBe(seat)
+  })
+
+  it.each([
+    { label: 'no blocks', blocks: [] },
+    { label: 'empty text', blocks: [{ kind: 'text', text: '' }] },
+    { label: 'whitespace text', blocks: [{ kind: 'text', text: ' \n' }] },
+    { label: 'whitespace reasoning', blocks: [{ kind: 'reasoning', text: ' \n' }] },
+    { label: 'tool heads only', blocks: [{ kind: 'tool-call', callId: 'call:1', name: 'tool', argsRaw: '{}' }] },
+  ])('does not admit a static running assistant with $label', ({ blocks }: { blocks: AssistantBlock[] }) => {
+    const f = fixture({ officialMarkdown: true, nativeSeats: true })
+    f.set([assistant('assistant:1', '', { status: 'running', blocks })], undefined, 'replace')
+    const view = render(f.tree())
+    expect(view.container.querySelector('[data-seat="assistant:1"]')?.matches(':empty')).toBe(true)
+  })
+
+  it('restores native empty markup while disabled without admitting it when re-enabled', async () => {
+    const f = fixture({ officialMarkdown: true, nativeSeats: true })
+    const view = render(f.tree())
+    const empty = assistant('assistant:2', '', { status: 'running', blocks: [] })
+    const head = assistant('assistant:1', 'earlier reply stays open', { status: 'running', sealed: [false] })
+    await act(async () => { f.set([head, empty]); view.rerender(f.tree()) })
+    const seat = view.container.querySelector('[data-seat="assistant:2"]')!
+    expect(seat.matches(':empty')).toBe(true)
+    await act(async () => { f.preferences.set({ ...f.preferences.getSnapshot(), enabled: false }) })
+    expect(seat.querySelector('[data-streaming]')).not.toBeNull()
+    await act(async () => { f.preferences.set({ ...f.preferences.getSnapshot(), enabled: true }) })
+    expect(seat.matches(':empty')).toBe(true)
+    await act(async () => {
+      // Disable adopts existing text. A fresh live suffix creates the next
+      // unsealed barrier; the old prefix must not be replayed to make one.
+      f.set([
+        assistant(head.key, 'earlier reply stays open with a new live suffix', { status: 'running', sealed: [false] }),
+        assistant(empty.key, 'queued after enabling', { status: 'running', sealed: [true] }),
+      ])
+      view.rerender(f.tree())
+    })
+    await paint(2)
+    expect(seat.matches(':empty')).toBe(true)
+  })
+
+  it('keeps historical content mounted while a new block waits and preserves an empty stopped marker', async () => {
+    const f = fixture({ officialMarkdown: true, nativeSeats: true })
+    const historical = assistant('assistant:2', 'historical visible text', { status: 'running', sealed: [true] })
+    f.set([historical], undefined, 'replace')
+    const view = render(f.tree())
+    const seat = view.container.querySelector('[data-seat="assistant:2"]')!
+    const native = seat.querySelector('[data-streaming]')!
+    expect(seat.textContent).toBe('historical visible text')
+    await act(async () => {
+      f.set([
+        assistant('assistant:1', 'earlier open live text', { status: 'running', sealed: [false] }),
+        assistant(historical.key, '', { status: 'running', sealed: [true, true], blocks: [
+          { kind: 'text', text: 'historical visible text' }, { kind: 'text', text: 'queued suffix' },
+        ] }),
+        assistant('assistant:3', '', { status: 'interrupted', blocks: [] }),
+      ])
+      view.rerender(f.tree())
+    })
+    await paint(2)
+    expect(seat.querySelector('[data-streaming]')).toBe(native)
+    expect(seat.textContent).toBe('historical visible text')
+    expect(view.container.querySelector('[data-seat="assistant:3"]')?.textContent).toBe('官方:message.stopped')
+  })
+
+  it.each([false, true])('queues the model retry row behind open text (grouped: %s)', async (grouped: boolean) => {
+    const f = fixture({ nativeSeats: true })
+    const ctx = new Context()
+    await ctx.plugin(SlotRegistry).await()
+    ctx.slots.register({ name: 'root', children: {
+      'conversation.chat.flow': { kind: 'single', scope: 'session' },
+      'conversation.chat.node': { kind: 'keyed', scope: 'session' },
+    } } as never, () => null)
+    ctx.slots.register({ name: 'conversation.chat.flow' } as never, f.FlowInner as never)
+    for (const key of ['assistant-step', 'model-retry', 'turn-error']) {
+      ctx.slots.register({ name: 'conversation.chat.node', key } as never, f.NodeInner as never)
+    }
+    ctx.provide('sessions', f.sessions as never)
+    const plugin = ctx.plugin({ inject: [...inject], apply })
+    await plugin.await()
+    const flow = ctx.slots.entries('conversation.chat.flow')[0]!
+    const renderNode = (props: ProbeOwner) => {
+      const node = ctx.slots.entries('conversation.chat.node').find(item => item.options.key === props.node.kind)!
+      return createElement(node.component as ComponentType<ProbeOwner>, props)
+    }
+    f.useRuntime(flow.component as ComponentType<ChatFlowSlotProps>, renderNode)
+    const view = render(f.tree())
+    try {
+      const head = (sealed: boolean) => assistant('assistant:1', 'earlier open reply', {
+        status: sealed ? 'settled' : 'running', sealed: [sealed],
+      })
+      const retry = { ...atomicCard('retry:2', 'context'), kind: 'model-retry' } as unknown as SourceNode
+      const following = assistant('assistant:3', 'text after retry')
+      if (grouped) f.group('process:retry', [retry.key])
+      const entries = [entry('assistant:1'), grouped ? { kind: 'group', key: 'process:retry' } as Entry : entry(retry.key), entry(following.key)]
+      await act(async () => { f.set([head(false), retry, following], entries); view.rerender(f.tree()) })
+      await paint(3)
+      expect(row(view.container, retry.key)).toBeNull()
+      expect(row(view.container, following.key)).toBeNull()
+      if (grouped) expect(view.container.querySelector('[data-group="process:retry"]')).toBeNull()
+      const unrelated = ctx.slots.entries('conversation.chat.node').find(item => item.options.key === 'turn-error')!
+      expect(unrelated.component).toBe(f.NodeInner)
+
+      await act(async () => { f.set([head(true), retry, following], entries); view.rerender(f.tree()) })
+      await until(() => row(view.container, retry.key)?.querySelector('header')?.textContent === 'complete retry:2')
+      await until(() => text(view.container, following.key) === 'text after retry')
+    } finally {
+      view.unmount()
+      plugin.dispose()
+    }
+  })
+
+  it('keeps native retry countdown and status current after queued admission', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    const f = fixture({ officialRetry: true, nativeSeats: true, managedKinds: ['assistant-step', 'model-retry'] })
+    const view = render(f.tree())
+    const head = (sealed: boolean) => assistant('assistant:1', 'open reply before retry', {
+      status: sealed ? 'settled' : 'running', sealed: [sealed],
+    })
+    const retry = (state: 'scheduled' | 'started' | 'cancelled', inFlight = false, attempt = 1): SourceNode => {
+      const current = { kind: 'model-retry', seq: 250 + attempt, time: 0, turn: 1, step: 1,
+        retry: attempt, maxRetries: 3, mode: 'normal', delayMs: 5000, retryState: state,
+        failure: { message: 'native failure detail', code: 'NETWORK' } }
+      return { ...atomicCard('retry:2', 'context'), kind: 'model-retry',
+        data: { current, attempts: [current], inFlight, failed: false } } as unknown as SourceNode
+    }
+    const publish = async (sealed: boolean, state: 'scheduled' | 'started' | 'cancelled', inFlight = false, attempt = 1) => act(async () => {
+      f.set([head(sealed), retry(state, inFlight, attempt), assistant('assistant:3', 'reply after retry')])
+      view.rerender(f.tree())
+    })
+    try {
+      await publish(false, 'scheduled')
+      await paint(3)
+      expect(view.container.querySelector('[data-retry-row]')).toBeNull()
+      await publish(true, 'scheduled')
+      await until(() => view.container.querySelector('[data-retry-row]') !== null)
+      const native = view.container.querySelector('[data-retry-row]')!
+      expect(native.textContent).toContain('retry in 5s')
+      await act(async () => { vi.advanceTimersByTime(2000) })
+      await paint(2)
+      expect(native.textContent).toContain('retry in 3s')
+      expect(native.textContent).not.toContain('retry in 5s')
+      const disclosure = native.querySelector('[aria-expanded]')!
+      fireEvent.click(disclosure)
+      await paint(2)
+      expect(native.textContent).toContain('native failure detail')
+      await publish(true, 'started', true)
+      await paint(2)
+      expect(view.container.querySelector('[data-retry-row]')).toBe(native)
+      expect(disclosure.getAttribute('aria-expanded')).toBe('true')
+      expect(native.getAttribute('data-active')).not.toBeNull()
+      expect(native.textContent).toContain('官方:message.retry.active 1/3')
+      await act(async () => { vi.advanceTimersByTime(1000) })
+      await paint(2)
+      expect(native.textContent).toContain('retry in 5s')
+      await publish(true, 'scheduled', false, 2)
+      await paint(2)
+      expect(native.textContent).toContain('官方:message.retry.active 2/3')
+      await publish(true, 'cancelled', false, 2)
+      await paint(2)
+      expect(native.hasAttribute('data-active')).toBe(false)
+      expect(native.textContent).toContain('官方:message.retry.cancelled 2/3')
+      await until(() => text(view.container, 'assistant:3') === 'reply after retry')
+    } finally {
+      view.unmount()
+      vi.useRealTimers()
+    }
   })
 
   it('keeps native Flow mounted and skips playback sources while the feature is disabled', () => {

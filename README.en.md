@@ -1,6 +1,6 @@
 # dsh-smooth-stream
 
-> **Main rebuild candidate 0.11.0-rebuild.19**: Automatic reasoning expansion now only opens a disclosure during streaming; once playback completes, it stays open instead of being forced closed by queue drain or a setting change. First visible body text still enters with its header and outer group. See the [rebuild.19 notes](docs/changes-0.11.0-rebuild.19.md). Real WebView frame-rate and power impact has not been measured.
+> **Test branch candidate 0.11.0-rebuild.23**: Empty running replies no longer mount a native shell ahead of admission, and model retry rows now join the session playback queue while retaining native countdowns, status updates, and disclosure interactions. See the [rebuild.23 notes](docs/changes-0.11.0-rebuild.23.md). This version does not implement WebView foreground subscription recovery; real WebView layout verification remains pending.
 
 > **Transform jumpy AI outputs into a calm, teleprompter-smooth reading experience.**  
 > Physics-based stream rendering and zero-reflow viewport tracking for the DeepSeek Harness (`dsh`) Web UI.

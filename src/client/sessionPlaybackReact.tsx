@@ -909,13 +909,14 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
   const projected: AssistantBlock[] = isStatic ? [...node.data.blocks] : []
   const blockProbe: AssistantBlockProbe[] = []
   let pending = false
-  let entered = isStatic
+  let entered = node.data.status === 'interrupted'
   const sealed = sealedBlocks(node)
   if (isStatic) for (const [index, block] of node.data.blocks.entries()) {
     if (block.kind === 'tool-call') continue
     if (owner.groupPart === 'reasoning' && block.kind !== 'reasoning') continue
     if (owner.groupPart === 'response' && block.kind === 'reasoning') continue
     const text = block.kind === 'text' || block.kind === 'reasoning' ? block.text : ''
+    entered ||= block.kind !== 'text' && block.kind !== 'reasoning' || text.trim() !== ''
     blockProbe.push({ index, kind: block.kind, phase: 'static', placeholder: false,
       sourceUnits: text.length, projectedUnits: text.length })
   }
@@ -1037,7 +1038,9 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
     observer.observe(row)
     return () => observer.disconnect()
   }, [diagnosticActive, isStatic, blockProbeKey, node.data.turn, node.data.step, resolveRoot, placeholderCount])
-  nativeEntered.current ||= isStatic || entered
+  // An empty running row is static before its first live block arrives. It
+  // must not latch admission and leave a native shell ahead of the queue.
+  nativeEntered.current ||= entered
   mountedReasoning.current = isStatic ? [] : projected.flatMap((block, index) => block.kind === 'reasoning' && block.text.trim() !== ''
     && (owner.groupPart === undefined || owner.groupPart === 'reasoning') ? [ids[index]!] : [])
   const displayedLength = isStatic ? 0 : projected.reduce((sum, block) => sum + (block.kind === 'text' || block.kind === 'reasoning' ? block.text.length : 0), 0)
@@ -1079,11 +1082,11 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
     }) as AssistantProps['renderSlot']
   }, [isStatic, owner.renderSlot, node.data.blocks, projected, ownerKey, scope, live])
   // Official Flow spacing relies on an unadmitted renderer slot staying :empty.
-  if (!nativeEntered.current) return null
-  const native = nativeEntered.current ? createElement(Inner, { ...owner, key: 'official', useDisclosure,
+  if (scope.active && !nativeEntered.current) return null
+  const native = createElement(Inner, { ...owner, key: 'official', useDisclosure,
     ...(!isStatic && renderSlot !== undefined ? { renderSlot } : {}),
     ...(!isStatic ? { node: { ...node, data: { ...node.data, blocks: projected,
-      status: pending ? 'running' : node.data.status } } } : {}) }) : null
+      status: pending ? 'running' : node.data.status } } } : {}) })
   const follow = !isStatic && entered ? createElement(FollowHost, {
     key: 'follow', externalHost: true, resolveHost: resolveRoot, hostRef: root,
     active: pending, speedCpsRef: speed, revealedCharsRef: revealed,
