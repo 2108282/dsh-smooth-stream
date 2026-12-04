@@ -1,175 +1,131 @@
 # dsh-smooth-stream
 
-> **Test branch candidate 0.11.0-rebuild.25**: Builds on the empty-shell fixes and adds a Frame time limit control to diagnostics (16–1000 ms, default 120 ms), with live editing and persistence for reveal budgets after stalls or background pauses. See the [rebuild.25 notes](docs/changes-0.11.0-rebuild.25.md). This version does not implement WebView foreground subscription recovery; real WebView layout verification remains pending.
+Session-scoped progressive playback and optional smooth scrolling for DeepSeek Harness. The plugin reuses official chat renderers and controls presentation timing without changing backend tool execution.
 
-> **Transform jumpy AI outputs into a calm, teleprompter-smooth reading experience.**  
-> Physics-based stream rendering and zero-reflow viewport tracking for the DeepSeek Harness (`dsh`) Web UI.
+Current `test` candidate: **0.11.0-rebuild.26**. This version filters empty queued seats inside process groups; rebuild.25's adjustable frame time limit is retained. See the [release notes](docs/changes-0.11.0-rebuild.26.md).
 
-English · [中文](README.md) · [Homepage](https://laplace-bit.github.io/dsh-smooth-stream/) · [How It Works](https://laplace-bit.github.io/dsh-smooth-stream/how-it-works.html) · [npm](https://www.npmjs.com/package/dsh-smooth-stream)
+[中文](README.md) · [Documentation index](docs/README.md) · [Source tree and architecture, Chinese](docs/architecture.md) · [Development and maintenance, Chinese](docs/maintenance.md) · [MIT license](LICENSE)
 
----
+## What it does
 
-## The Silky Smooth Feel
+| Feature | Current behavior |
+|---|---|
+| Shared session playback | Response text, reasoning summaries, expanded reasoning bodies and supported native-card text share a queue and character budget |
+| Protocol ordering | Successors wait for visible predecessor text to drain and for an explicit block-end or durable settlement boundary |
+| Native rendering | Official Markdown, code, image and tool-card components retain ownership of content and interaction |
+| History baseline | Existing prefixes, reasoning, tools, late history, older pages and session re-entry display without replay |
+| Reasoning disclosure | Live reasoning may open automatically; manual choices are respected, and queue completion does not force it closed |
+| Optional follow | Smooth follow yields to the reader or host; disabling it leaves progressive text playback enabled |
+| Fast fold | Detaches process rows already hidden by the host; it does not choose when turns should fold |
+| Fast pipeline | Reversible instance-local optimization of compatible `animation-frame` publication paths |
+| Diagnostics | Live HUD, independent custom-tuning switch, and a separate diagnostic capture/export flow |
+| Empty-seat spacing | Filters empty slots and retained empty Markdown/atomic hosts in both top-level and process-group spacing |
 
-Whether reviewing hundreds of lines of complex reasoning or watching fast-paced code generation, `dsh-smooth-stream` delivers a **calm, continuous, and fatigue-free** reading experience:
+Backend tools can still run in parallel. Presentation ordering does not serialize their execution. Images and other non-text blocks are admitted as blocks rather than revealed pixel by pixel. Native running status, process-group headings and the composer Todo panel are outside the shared text queue.
 
-- **Organic, fluid text expansion**: No more walls of text abruptly snapping onto your screen. Words glide in with an organic rhythm that feels alive yet unhurried.
-- **Effortless eye tracking**: The viewport glides as if on a precision-damped rail. Line wraps and code blocks no longer jar your eyes, eliminating cognitive friction.
-- **Adaptive cadence**: Leisurely during slow arrivals, smoothly accelerating during high-volume bursts—keeping your screen composed no matter how fast tokens arrive.
+There is no guarantee of fixed FPS, zero layout cost or identical behavior on every WebView. Background throttling/freezing is controlled by the browser. Dedicated background recovery modes, recovery batches and forced jumps on foreground return have been removed.
 
----
+## Install or upgrade
 
-## Why this exists
+This work does not publish to npm. To obtain this candidate, use a built local directory, an actual packed archive, or an installation source explicitly targeting this branch. Installing the npm package name alone does not guarantee this version.
 
-Large language models emit tokens in discrete network bursts: hundreds of characters can arrive within milliseconds, followed by tens of milliseconds of silence.
+1. Open **Plugins → Add plugin** and provide the absolute path of the built plugin directory or another source supported by the manager.
+2. Follow the manager's application result for refresh/restart requirements.
+3. Open **Settings → Smooth stream** and confirm the displayed version and preferences.
 
-Traditional chat UIs bind DOM rendering and scrolling directly to arrival events, causing two jarring failure modes:
-1. **Visual snapping**: Text blocks, tables, and code snippets pop in abruptly, forcing the reader's eye to constantly re-acquire focus.
-2. **Scroll jitter and reflow storms**: Hard `scrollTop = scrollHeight` jumps or interrupted `scroll-behavior: smooth` animations restart their easing curves on every chunk, leading to sluggish lag and severe layout thrashing.
-
-`dsh-smooth-stream` decouples **text reveal cadence** from **viewport motion** into two independent dynamical systems, integrating them per animation frame (`requestAnimationFrame`) to ensure uninterrupted continuity.
-
----
-
-## Architecture & Mechanics
-
-```
-[ Model SSE Stream ]
-         │
-         ▼
- ┌─────────────────┐       Backpressure Damping (0.55x ~ 1.0x)       ┌─────────────────┐
- │  Reveal Engine  │ ◄────────────────────────────────────────────── │  Follow Engine  │
- └────────┬────────┘                                                 └────────┬────────┘
-          │ Fractional character debt integration                             │ 2nd-order damped spring (k=130, c=24)
-          ▼                                                                   ▼
- [ Progressive DOM Reveal ] ────────────────────────────────────────► [ GPU Compositor Transform ]
-  (Per-frame visual delta ≤ 8px)                                       (Zero Reflow / Pure Composite)
-```
-
-### 1. Dynamic Adaptive Reveal Engine
-- **Fractional character debt**: Evaluates reveal velocity from current backlog ($v = 90 + \text{backlog}^{1.25} \times P$). Leisurely when arrival is slow; accelerates smoothly during bursts without ever dumping text walls.
-- **Wrap smoothing**: Caps per-frame visual displacement to $\le 8\text{px}$ during line wraps and new block arrivals, spreading sudden $24\text{--}28\text{px}$ layout steps across several frames.
-- **Uniform completion drain**: When the generation finishes, the residual queue drains at a steady speed, creating clean transitions between body, reasoning, and tool calls.
-
-### 2. GPU-Driven Damped Spring Follower
-- **Second-order spring physics**: Uses a sub-stepped damped spring ($k=130, c=24, m=1$) to convert discrete height changes into a continuous trajectory.
-- **Zero-reflow viewport tracking**: Keeps the real scrollport pinned to the bottom while absorbing residual visual lag entirely via `transform: translate3d` on the message container. No layout-triggering properties are touched during follow.
-- **Closed-loop backpressure**: If visual lag fills the predictive runway ($\approx 72\text{px}$), the follower throttles reveal speed (down to $0.55\times$), ensuring text expansion never outpaces the viewport spring.
-- **Stall resilience & ProMotion parity**: Clamps elapsed physical time ($\Delta t \le 32\text{ms}$) during main-thread stalls to prevent teleporting catches. Settling dynamics are identical across 60Hz and 120Hz (ProMotion) displays.
-
-### 3. Turn Lifecycle Auto-Collapse
-- Reasoning and tool executions remain expanded while streaming.
-- Once a turn settles, intermediate processes cleanly fold behind a minimalist `Processed in Xs` summary row, keeping the conversation view focused on final answers.
-
-### 4. Session-Scoped Protocol Playback (0.11.0-rebuild.7 Candidate)
-
-This candidate uses one playback queue per injected Flow and orders visible content by conversation protocol metadata rather than DOM grouping. See the [candidate notes](docs/changes-0.11.0-rebuild.7.md) for behavior and verification boundaries.
-
-- Response text, collapsed reasoning summaries, expanded reasoning bodies, and visible native-card text follow protocol sequence with one character budget. Cards retain their official components and interaction, then reveal visible text progressively after entry.
-- A predecessor releases its successor only after an explicit block-end or durable settlement boundary. Network silence or a temporarily drained character buffer is not treated as protocol completion.
-- On entry, the Session source snapshot supplies the existing response prefix, reasoning, and tools for immediate display. Late history, older-page navigation, and session re-entry do not replay; newly arriving live content continues in protocol order.
-- The session Flow remains in control while settings load and preserves the entry baseline. Once ready, only source-confirmed live additions enter the animation queue; the official renderer continues to own content and interaction.
-- The plugin no longer pauses on background events or offers background recovery modes or coordination. The WebView may still throttle or freeze execution; continuous background execution and a jump to the latest position on return are not guaranteed.
-- The candidate retains the mainline renderer fallback. This page's inherited performance and motion claims are not evidence of live-device validation for this candidate.
-
-### 5. Running Status & Bottom Baseline Stabilization
-- **Accurate DSH Status Container Targeting**: Specifically matches Harness's native running indicator via `[data-chat-running]` (including the "Deep diving..." status and `runningDivider`), strictly isolating it from ordinary message transform surfaces (`shiftSurfaces`).
-- **Synchronized Trajectory Position on Text Wraps**: Immediately steps `trajectoryPositionPx` in lockstep with wrap growth (`floorNow - trajectoryFloorPx`), preserving visual shift continuity and completely eliminating the abrupt upward jerk when lines wrap.
-- **Elimination of Artificial Height Stacking on Tool/Command Transitions**: Removes the buggy `lastStatusHeightPx` accumulation onto `reservePx` during step transitions, putting an end to the sudden upward bottom ballooning whenever a tool or command is invoked.
-- **Strict Clamping on Runway Offset**: Caps the layout runway offset within `requestedRunwayPx` to prevent concurrent wrap heights from leaking into padding calculations, guaranteeing that the running status and divider remain rock-solid across all execution stages.
-
----
-
-## Visual Comparison
-
-Left: default Web UI. Right: dsh-smooth-stream.
-
-![Left: default Web UI. Right: dsh-smooth-stream.](docs/compare.gif)
-
----
-
-## Performance & Test Benchmarks
-
-Verified by local browser-level audit suites:
-
-| Gate | Command | Passing Standard |
-| :--- | :--- | :--- |
-| **Stream Render Audit** | `node scripts/run-render-audit.mjs` | 10/10 clean across 5 streaming patterns; zero regressions |
-| **Overflow & Rebound Gate** | `node scripts/verify-overflow.mjs` | Zero over-scroll, zero bounce under burst load |
-| **Tail Vibration Probe** | `pnpm test` | Single-frame shift $\le 30\text{px}$, 7-frame amplitude $\le 32\text{px}$ |
-
-- Core ESM bundle is approximately **4.7 kB** (gzipped). See [How It Works](https://laplace-bit.github.io/dsh-smooth-stream/how-it-works.html) for full benchmarks.
-
----
-
-## Quick Start
-
-### Installation
-
-**`0.11.0-rebuild.19` has not been published to npm.** Local builds produce prebuilt `lib` files and a matching `.tgz` archive. Installing by npm package name or using an older `dist` download URL will not install this candidate.
-
-Use the absolute path of the built local plugin directory in DSH's **Plugins → Add plugin** flow. Alternatively, use the existing CLI from your DeepSeek Harness checkout:
-
-```sh
-pnpm dsh plugin --profile web add /absolute/path/dsh-smooth-stream-unified
-```
-
-If `dsh` is in your system `PATH`:
+With `dsh` on your PATH:
 
 ```sh
 dsh plugin --profile web add /absolute/path/dsh-smooth-stream-unified
 ```
 
-Replace `web` with the intended profile. If you create an archive yourself, its actual `.tgz` absolute path can replace the directory. Follow the plugin manager's application result to determine whether the change is applied or needs a refresh or restart; a load log alone does not validate page behavior or animation quality. This candidate has not been published to npm.
+Replace `web` with the intended profile. From a Harness checkout, use the corresponding `pnpm dsh plugin ...` command. To uninstall:
 
-To uninstall: `pnpm dsh plugin --profile web remove dsh-smooth-stream`.
+```sh
+dsh plugin --profile web remove dsh-smooth-stream
+```
 
----
+Editing source does not update an already installed page. Git branch sources also need built `lib` files; this package has no `prepare` script to build Git installs automatically. The settings card's update action is available only for recognized upgradable npm installations; local development installs should be rebuilt and installed from the directory. A full Git checkout contains more than the installable package.
 
-## Kernel Compatibility
+## Preferences
 
-| DSH kernel | This plugin |
+Open **Settings → Smooth stream**. Save edits to persist them; discard restores the saved state. New-install defaults come from the [shared settings definition](src/settings.ts); existing saved preferences take precedence.
+
+| Preference / field | Default | Purpose |
+|---|---|---|
+| Enable smoothing / `enabled` | On | Master switch; off returns rendering and scrolling to Harness |
+| Control scrolling / `controlScroll` | On | Off preserves progressive text playback and lets Harness own scrolling |
+| Motion preference / `motionPreference` | `force-smooth` | `auto` follows system reduced-motion preferences; `force-reduced` uses native presentation |
+| Auto-expand reasoning / `thinkAutoExpand` | On | Opens live reasoning, respects manual control and leaves already opened content open |
+| Fast fold / `fastFold` | On | Optimizes already hidden process rows; may affect browser find-in-page for collapsed content |
+| Fast pipeline / `fastPipeline` | On | Enables the compatible publication optimization |
+| Keep tool introductions streaming / `keepStreamOnToolCall` | On | Off skips that text animation but retains protocol-end barriers |
+| Apply saved physical tuning / `debugTuningEnabled` | Off | Independent control of saved reveal/follow parameters |
+| Show diagnostics HUD / `debugEnabled` | Off | Controls HUD display; hiding it does not disable saved tuning or end an independent capture |
+
+### Tuning
+
+Enable the HUD to edit physical parameters. The **Apply saved physical tuning** switch determines whether custom values affect playback. Edits can be tried live; save persists them, discard restores saved values, and reset selects the debugging defaults rather than the production defaults.
+
+| Field | Panel range | Production default | Debugging default |
+|---|---|---|---|
+| `revealScale` | 0.25–2 | 1 | 0.95 |
+| `queuePressure` | 0–2 | 0.85 | 1.2 |
+| `maxRevealCps` | 120–1000 chars/s | 600 | 330 |
+| `cadenceClamp` | 1–16 chars/frame | 4 | 16 |
+| `maxFrameDeltaMs` | 16–1000 ms, integer | 120 | 120 |
+| `springStiffness` | 40–320 | 130 | 90 |
+| `springDamping` | 8–80 | 24 | 50 |
+| `springMass` | 0.5–3 | 1 | 1.2 |
+| `runwayPx` | 0–120 px | 72 | 0 |
+| `reserveResponseMs` | 60–600 ms | 180 | 330 |
+| `backpressureMinScale` | 0.25–1 | 0.55 | 1 |
+
+The frame time limit caps elapsed time credited to the **text budget**. It is not a refresh interval or a layout height. Character-rate and per-frame limits still apply. Follow motion uses its separate ordinary 32 ms time cap. Follow parameters require scroll ownership; a zero runway removes plugin-added reserve, not host composer clearance, safe areas or fold space.
+
+### Capture
+
+Start recording from the settings card, leave the settings page to reproduce the issue, then return to stop and copy JSON. Capture is independent of the HUD switch. It records queue states, frame timing, layout and scroll metrics rather than reply text. Recording lives in browser memory and is lost on refresh or unload. If copying fails after stopping, correct clipboard access and record again; stopping a second time cannot recover the old recording. Review diagnostic data before sharing it.
+
+HUD FPS estimates `requestAnimationFrame` callback cadence, not display/compositor FPS. The HUD's copy button exports a current tuning/metrics snapshot, while the settings-card capture exports a recording.
+
+## Runtime flow
+
+1. The Host validates configuration, serves the settings channel and bridges startup configuration to the page.
+2. The client creates an entry baseline and records block identities, protocol order and end boundaries.
+3. A session-wide `SessionPlayback` decides visible character prefixes and block admission.
+4. The React adapter projects response/reasoning data into official renderers; native cards join through a Text-node bridge.
+5. When enabled, the follower responds to actual commits and geometry changes, then releases plugin-owned styles when disabled or disposed.
+
+The [architecture guide](docs/architecture.md) maps these steps to source files. The [maintenance guide](docs/maintenance.md) explains Host configuration, presets, tests, packaging and release steps. Host `mode` and the three legacy speed fields are compatibility values; they do not select separate engines or effective runtime speeds. The current session path uses preset base rates of 120/110/64 chars/s for realtime/balanced/silky, further affected by active tuning and backlog.
+
+## Troubleshooting
+
+| Observation | Check |
 |---|---|
-| `0.2.3-alpha.3` | Corresponding `ui-conversation`, `ui-chat`, `ui-renderer`, and settings contracts with React 19 development and tests |
-| `0.2.3-alpha.2` | Use `0.11.0-rebuild.10`; this candidate requires alpha.3 or later |
-| `0.1.x` | Use an earlier compatible release; this branch requires `>=0.2.3-alpha.3 <0.3.0` |
+| Custom behavior persists after hiding the HUD | The independent saved-tuning switch |
+| Larger frame time limit does not make playback faster | Per-frame character and character-rate caps |
+| Blank space remains with runway at zero | Space before running status versus host space after it; they have different owners |
+| A tool finished while earlier text is still playing | Frontend presentation waits independently of backend execution |
+| Progressive text is wanted without plugin scrolling | Keep smoothing enabled and turn scroll control off |
+| Settings are unavailable or read-only | The settings error/retry state, Host channel and target profile |
+| Foreground return does not jump to the latest text | There is no dedicated foreground recovery policy |
 
-The official keyed renderer remains responsible for content and interaction. Assistant, tool, and other visible chat-card text share one SessionPlayback queue; nodes not taken over are returned to the official renderer. Reasoning summaries and expanded bodies share the playback clock.
+## Compatibility and verification
 
-Fast dispatch remains optional and feature-detected. It accelerates only `animation-frame` publications on compatible binding instances and restores the original methods when unloaded. History is displayed immediately. Settings use `settings.section`; current DSH also surfaces that section from the plugin page. This build requires Node.js `^24.22.3 || >=26.13.1`.
-- **Never statically import runtime symbols from `@deepseek-ai/*` packages.** The host CLI starts via `node --import tsx/esm`, and tsx applies the host `tsconfig` `paths` mapping, so a bare `@deepseek-ai/*` import from an external plugin may be redirected into the host's own sources — any host-side rename or removal then explodes at boot as a module instantiation error. Type-only imports (`import type`) are unaffected.
+- Manifest range: DSH `>=0.2.3-alpha.3 <0.3.0`. Sources and tests currently target the `0.2.3-alpha.3` contracts; the range does not mean every future build has been tested.
+- Node.js: `^24.22.3 || >=26.13.1`; use the pnpm version declared in the [manifest](package.json).
+- Current candidate: typecheck, 577 tests across 24 files, build and diff checks passed. Independent source/UI review passed.
+- jsdom structure, selector and lifecycle assertions do not establish real-browser pixel layout. The rebuild.26 spacing fix still needs post-install verification in the actual WebView.
+- Historical demos, site pages and old benchmark claims do not establish the current candidate's visual behavior.
 
-## Presets & Configuration
+## Development
 
-The plugin defaults to `preset: balanced`. You can tune the cadence in your profile's `cordis.patch.yml`:
+```sh
+pnpm install
+pnpm typecheck
+pnpm test
+pnpm build
+```
 
-| `preset` | Characteristics |
-| :--- | :--- |
-| `realtime` | Low buffer; closely follows model token arrival |
-| `balanced` | Recommended default; balances smoothness and latency |
-| `silky` | Generous buffer with gentler acceleration curves |
-
----
-
-## User Preferences
-
-Open **Settings → Smooth stream**, or open the plugin's configuration from the Plugins page:
-
-Local reveal/follow repro: run `pnpm build:repro`, serve the repository root with `python3 -m http.server 8765 --bind 127.0.0.1`, and open `http://127.0.0.1:8765/repro/index.html`. It reuses `useSmoothStreamContent` and `FollowHost` to exercise the host scrolling contract under fast output; it does not simulate the injected session Flow, protocol ordering, or official-card SessionPlayback. Session queue behavior is covered by `tests/session-playback.client.spec.tsx`.
-
-- **Enable smooth streaming** (default on): Toggles custom stream rendering and follow. Disabling instantly falls back to built-in Harness rendering.
-- **Auto-expand thinking**: Uses the official disclosure Hook and preserves manual choices and Turn resets. It opens reasoning while streaming, then leaves it open when playback completes; queue drain or disabling the setting does not force it closed. Existing reasoning is adopted by the entry baseline. Background events no longer close plugin-opened reasoning or suppress reopening; manual disclosure keeps its official behavior. Collapsed reasoning synchronizes its snapshot without invisible reveal debt; newly arriving expanded content is paced.
-- **Keep tool introductions streaming**: Paces preceding text before admitting a tool card. Disabling it skips that text animation while retaining explicit protocol-end barriers. Tool cards keep the official renderer, and their visible text joins the shared playback queue.
-- **Control scrolling**: Smoothly follows while the reader remains pinned and yields when the reader scrolls upward, the host takes control, or a native input fold owns the scroll clock. Long frames use the ordinary 32ms motion cap. Background events no longer discard and rebuild follower geometry or trigger a jump to the latest position. Disabling this setting releases plugin-owned follow styles and spacing.
-- **Collapse finished work** (default on): Folds thoughts and tool steps into a summary line once the turn settles.
-- **Show render diagnostics** (default off): Opens a live HUD on the right side to inspect FPS, character backlog, spring state, and adjust physical parameters in real time.
-
-The shared Session Flow plays supported chat nodes in protocol order with one character budget for response text, collapsed reasoning summaries, expanded reasoning bodies, and visible native-card text. It does not replay by tool-tree DOM order. Successors wait for visible predecessor text to drain and for an explicit protocol-end boundary; card entry is also acknowledged before the queue advances. The Session source snapshot supplies the entry baseline, so initial or late-arriving history, older pages, and session re-entry display immediately. While reasoning is collapsed, its hidden body keeps its existing snapshot synchronized and its visible summary is paced separately. Expanding adopts the existing body snapshot and paces only later additions. The host renderer and visibility Hook remain responsible for process-group headings, while the running status and composer Todo panel stay outside the chat-node queue.
-
-Background pausing, recovery modes, and recovery coordination have been removed. Ordinary frame budgets and long-frame caps remain. Browser or WebView scheduling determines whether execution continues in the background; returning to the foreground does not trigger a plugin recovery batch or a forced jump to the latest position.
-
----
-
-## License
-
-[MIT](LICENSE)
+Build produces `lib`; run `pnpm pack` separately if an archive is needed. Do not edit generated bundles by hand. See [development and maintenance](docs/maintenance.md) for the change map and focused checks.

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { Context } from '@deepseek-ai/cordis'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { DOMSelector } from '@asamuzakjp/dom-selector'
+import { transform, type Selector } from 'lightningcss'
 import { MarkdownDelegateProvider, MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
   createElement, Fragment, memo, StrictMode, Suspense, useRef, useState, useSyncExternalStore,
@@ -25,6 +26,7 @@ import { DEFAULT_STREAM_SETTINGS, type StreamSettings } from '../src/settings.ts
 import { STREAM_ORDER_DATA_KEY, streamOrderDefinition, type StreamOrderData } from '../src/client/streamOrder.ts'
 import projectionCss from '../src/client/SessionPlaybackAssistant.module.css'
 import nativeChatCss from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/ChatView.module.css'
+import nativeGroupCss from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/ChatGroupSeat.module.css'
 
 type SourceNode = ChatConversationViewNode
 type AssistantOwner = ChatNodeViewProps<'assistant-step'>
@@ -85,10 +87,12 @@ async function until(check: () => boolean, inspect: () => void = () => {}): Prom
  * jsdom 26's own matcher cannot parse the native :not(:has(...)) rules. */
 function layoutStyles() {
   const native = readFileSync('node_modules/@deepseek-ai/dsh-client-ui-chat/src/client/chat/ChatView.module.css', 'utf8')
+  const group = readFileSync('node_modules/@deepseek-ai/dsh-client-ui-chat/src/client/chat/ChatGroupSeat.module.css', 'utf8')
   const rules = [
     native.match(/\/\* The flow slot's[\s\S]*?\n\}/)?.[0],
     native.match(/\.flowItem\[data-chat-group-part="response"\][\s\S]*?\n\}/)?.[0],
     native.match(/^\.flowItem:is\(:empty, :has\(> \[data-slot="conversation.chat.node"\]:empty\)\)[\s\S]*?\n\}/m)?.[0],
+    group.match(/\.content > :not\(\[hidden\]\):not\(:empty\) ~ [\s\S]*?\n\}/)?.[0],
   ]
   expect(rules.every(Boolean)).toBe(true)
   const resolve = (text: string, names: Record<string, string>) => {
@@ -99,7 +103,9 @@ function layoutStyles() {
   const style = document.createElement('style')
   // Vitest's CSS module proxy resolves property reads but has no own entries.
   style.textContent = resolve(rules.join('\n'), Object.fromEntries(
-    ['column', 'textInteraction', 'flowItem', 'older'].map(name => [name, nativeChatCss[name]!])))
+    ['column', 'textInteraction', 'flowItem', 'older'].map(name => [name, nativeChatCss[name]!]).concat([
+      ['content', nativeGroupCss.content!],
+    ])))
     + '\n' + resolve(readFileSync('src/client/SessionPlaybackAssistant.module.css', 'utf8'), Object.fromEntries(
       ['projectionAnchor', 'atomicHost', 'flowScope'].map(name => [name, projectionCss[name]!])))
   document.head.append(style)
@@ -108,7 +114,42 @@ function layoutStyles() {
   style.remove()
   const collapse = parsed.filter(rule => rule.style.height === '0').at(-1)!
   const hideHost = parsed.find(rule => rule.style.display === 'none' && rule.selectorText.includes(projectionCss.atomicHost!))!
-  const space = parsed.findLast(rule => rule.style.getPropertyValue('margin-top').includes('var('))!
+  const space = parsed.findLast(rule => rule.style.getPropertyValue('margin-top').includes('var(')
+    && !rule.selectorText.includes('[data-step-process-content]'))!
+  const nativeGroupSpace = parsed.find(rule => rule.selectorText.includes(`.${nativeGroupCss.content}`))!
+  // Only group margin rules compete here. Unlike source order alone, the
+  // selector's specificity must let the reset beat the shipped group rule.
+  const specificity = (selector: Selector): number => selector.reduce((score, part) => {
+    if (part.type === 'id') return score + 1_000_000
+    if (part.type === 'type' || part.type === 'pseudo-element') return score + 1
+    if (part.type === 'class' || part.type === 'attribute') return score + 1_000
+    if (part.type !== 'pseudo-class' || part.kind === 'where') return score
+    if (part.kind === 'has') {
+      // Lightning CSS inserts a synthetic :scope into relative :has selectors.
+      // That parser anchor is not an authored pseudo-class and adds no weight.
+      return score + Math.max(0, ...part.selectors.map(relative => specificity(
+        relative[0]?.type === 'pseudo-class' && relative[0].kind === 'scope' ? relative.slice(1) : relative)))
+    }
+    if (part.kind === 'is' || part.kind === 'not' || part.kind === 'any') {
+      return score + Math.max(0, ...part.selectors.map(specificity))
+    }
+    return score + 1_000
+  }, 0)
+  const marginRules = parsed.filter(rule => rule.style.getPropertyValue('margin-top') !== ''
+    && (rule === nativeGroupSpace || rule.selectorText.includes('[data-step-process-content]')))
+    .map((rule, index) => {
+      let weight = 0
+      transform({ filename: 'group-spacing.css', code: Buffer.from(`${rule.selectorText} { margin-top: 0 }`),
+        visitor: { Rule: { style(parsedRule) {
+          // These group rules are single selectors, so there is no unmatched
+          // selector-list branch that could incorrectly raise specificity.
+          expect(parsedRule.value.selectors).toHaveLength(1)
+          weight = specificity(parsedRule.value.selectors[0]!)
+        } } },
+      })
+      return { rule, index, weight }
+    }).sort((left, right) => left.weight - right.weight || left.index - right.index)
+  expect(marginRules.find(({ rule }) => rule === nativeGroupSpace)?.weight).toBe(6_000)
   const clearGap = parsed.find(rule => rule.style.getPropertyValue('--dsh-chat-flow-gap') === 'initial')!
   const selectors = new DOMSelector(window, document, { maxLength: 16384 })
   const matches = (rule: CSSStyleRule, node: Element) => {
@@ -119,6 +160,8 @@ function layoutStyles() {
     collapses: (node: Element) => matches(collapse, node),
     hidesHost: (node: Element) => matches(hideHost, node),
     spaces: (node: Element) => matches(space, node),
+    nativeGroupSpaces: (node: Element) => matches(nativeGroupSpace, node),
+    groupSpaces: (node: Element) => marginRules.findLast(({ rule }) => matches(rule, node))?.rule.style.getPropertyValue('margin-top').includes('var(') ?? false,
     clearsInheritedGap: (node: Element) => matches(clearGap, node),
   }
 }
@@ -158,6 +201,9 @@ const { AssistantMarkdown } = await vi.importActual<{
 const { RetryNodeView } = await vi.importActual<{
   RetryNodeView: ComponentType<Record<string, unknown>>
 }>('@deepseek-ai/dsh-client-ui-chat/src/client/chat/MessageItem.tsx')
+const { ChatGroupSeat } = await vi.importActual<{
+  ChatGroupSeat: ComponentType<Record<string, unknown>>
+}>('@deepseek-ai/dsh-client-ui-chat/src/client/chat/ChatGroupSeat.tsx')
 
 /** Retirement must replay the shipped assembler, rather than append a durable event beside live chunks. */
 function retiringAssistant(answer: string) {
@@ -292,7 +338,7 @@ function entry(key: string, groupPart?: string): Entry {
 }
 
 /** Only the shipped Inner renderers are replaced; all admission, projection and clocks are real. */
-function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolean; markdown?: boolean; officialMarkdown?: boolean; officialRetry?: boolean; children?: boolean; cold?: boolean; nativeSeats?: boolean; nativeLayout?: boolean; groupSelectors?: boolean; managedKinds?: readonly string[]; settings?: Partial<StreamSettings>; reasoningDelta?: (text: string) => string } = {}) {
+function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolean; markdown?: boolean; officialMarkdown?: boolean; officialRetry?: boolean; officialGroup?: boolean; children?: boolean; cold?: boolean; nativeSeats?: boolean; nativeLayout?: boolean; groupSelectors?: boolean; managedKinds?: readonly string[]; settings?: Partial<StreamSettings>; reasoningDelta?: (text: string) => string } = {}) {
   const source = cell(new Map<string, SourceNode>())
   let sessionId = 'single-clock-session'
   type WireEntry = EntryBaselineWindow['entries'][number]
@@ -469,6 +515,7 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
       ? createElement('div', { 'data-slot': 'conversation.chat.node', 'data-seat': nodeKey }, rendered) : rendered
     return options.nativeLayout ? createElement('div', {
       className: nativeChatCss.flowItem, 'data-chat-node-key': nodeKey,
+      'data-chat-flow-key': nodeKey,
       'data-chat-group-part': groupPart, 'data-chat-flow-kind': node?.kind,
     }, slot) : slot
   }
@@ -481,6 +528,20 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
       ... (expanded ? group.members.map(member => createElement(Seat, {
         key: `${member.key}:${member.groupPart ?? ''}`, flow, nodeKey: member.key, groupPart: member.groupPart,
       })) : []))
+  }
+  function OfficialGroupSeat({ flow, groupKey }: { flow: ChatFlowSlotProps; groupKey: string }) {
+    return createElement(ChatGroupSeat, {
+      ...flow, groupKey,
+      useChatNodeBottom: () => false,
+      useChatNodeProcess: () => undefined,
+      usePresentation: (select: (policy: Record<string, unknown>) => unknown) => select({ stepGrouping: 'history', foldCompletedTurns: false }),
+      useStore: (select: (state: object) => unknown) => select({}),
+      renderSlot: (name: string, props: Record<string, unknown>) => name === 'conversation.chat.node'
+        ? createElement('div', { 'data-slot': name }, createElement(NodeRenderer, {
+          ...props, sessionId: flow.sessionId, useDisclosure, useGroupAction: flow.useGroupAction,
+          renderSlot: flow.renderSlot, renderFactorySlot: flow.renderFactorySlot, t: flow.t,
+        } as unknown as ProbeOwner)) : null,
+    })
   }
   function GroupSelectorSeat({ flow, groupKey }: { flow: ChatFlowSlotProps; groupKey: string }) {
     // Match the shipped ChatGroupSeat's separate selectors on the same group.
@@ -501,7 +562,7 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
     currentPlayback = useSessionPlayback() ?? undefined
     return createElement(options.nativeLayout ? Fragment : 'main', null, ...flow.entries.map(item => item.kind === 'node'
       ? createElement(Seat, { key: `${item.key}:${item.groupPart ?? ''}`, flow, nodeKey: item.key, groupPart: item.groupPart })
-      : createElement(options.groupSelectors ? GroupSelectorSeat : GroupSeat, { key: item.key, flow, groupKey: item.key })))
+      : createElement(options.officialGroup ? OfficialGroupSeat : options.groupSelectors ? GroupSelectorSeat : GroupSeat, { key: item.key, flow, groupKey: item.key })))
   }
   const extras = { renderSlot: slot, renderFactorySlot: () => null, t,
     openFile: vi.fn(), forkAt: vi.fn(), loadImage: Object.assign(async () => '', { peek: () => undefined }) }
@@ -569,7 +630,7 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
       source.set(new Map(window.nodes.map(node => [node.key, node])))
     },
     group(key: string, members: (string | { key: string; groupPart: string })[], data: { closed?: boolean; turn?: number } = {}) {
-      groupSource.set(new Map([[key, { key, data: { closed: false, turn: 1, ...data }, members: members.map(value => ({ kind: 'node', ...(typeof value === 'string' ? { key: value } : value) })) } as unknown as Group]]))
+      groupSource.set(new Map([[key, { key, data: { closed: false, turn: 1, summary: { counts: [] }, ...data }, members: members.map(value => ({ kind: 'node', ...(typeof value === 'string' ? { key: value } : value) })) } as unknown as Group]]))
     },
     useRuntime(Flow: ComponentType<ChatFlowSlotProps>, Node: ComponentType<ProbeOwner>) { FlowRenderer = Flow; NodeRenderer = Node },
   }
@@ -869,6 +930,76 @@ describe('session playback injected into the official flow and keyed renderers',
     card.removeAttribute('data-chat-group-part')
     card.setAttribute('data-chat-running', '')
     expect(layout.clearsInheritedGap(card)).toBe(false)
+  })
+
+  it('does not accumulate sibling margins on queued seats inside the shipped process group', async () => {
+    const layout = layoutStyles()
+    const f = fixture({ officialGroup: true, officialMarkdown: true, nativeLayout: true })
+    const view = render(f.tree())
+    const head = (sealed: boolean) => assistant('assistant:1', 'visible open response', {
+      status: sealed ? 'settled' : 'running', sealed: [sealed],
+    })
+    const queued = Array.from({ length: 32 }, (_, index) => tool(`tool:${index + 2}`))
+    const entries = [{ kind: 'group', key: 'process:queue' } as Entry]
+    await act(async () => {
+      f.group('process:queue', [head(false).key, ...queued.map(node => node.key)])
+      f.set([head(false), ...queued], entries)
+      view.rerender(f.tree())
+    })
+    await until(() => view.container.querySelector('[data-step-process-content]')?.textContent === 'visible open response')
+    const content = view.container.querySelector('[data-step-process-content]')!
+    const seats = Array.from(content.children)
+    expect(seats).toHaveLength(33)
+    const waiting = seats.slice(1)
+    // These are the real ChatGroupSeat/ChatNodeSeat nodes: the slot is empty,
+    // but its parent Seat is not. Native .content spacing counts all 32 Seats.
+    expect(waiting.every(seat => seat.querySelector('[data-slot]')?.matches(':empty'))).toBe(true)
+    expect(waiting.every(seat => !seat.matches(':empty'))).toBe(true)
+    expect(waiting.filter(layout.nativeGroupSpaces)).toHaveLength(32)
+    expect(waiting.filter(layout.groupSpaces)).toHaveLength(0)
+    await act(async () => { f.set([head(true), ...queued], entries); view.rerender(f.tree()) })
+    await until(() => content.querySelector('aside') !== null)
+    expect(content.children[1]).toBe(seats[1])
+    expect(layout.groupSpaces(seats[1]!)).toBe(true)
+  })
+
+  it('ignores retained empty Markdown in group spacing while preserving images, code and stopped content', async () => {
+    const layout = layoutStyles()
+    const f = fixture({ officialGroup: true, officialMarkdown: true, nativeLayout: true })
+    f.slot.mockImplementation((name: string) => name === 'conversation.chat.message.images'
+      ? createElement('img', { alt: 'native image' }) : null)
+    const view = render(f.tree())
+    const blank = assistant('assistant:1', '[source]: https://example.invalid/reference\n', { sealed: [true] })
+    const image = assistant('assistant:2', '', { sealed: [true], blocks: [{ kind: 'image', attachment: {} as never }] })
+    const code = assistant('assistant:3', '```text\nvalue\n```', { sealed: [true] })
+    const entries = [{ kind: 'group', key: 'process:content' } as Entry]
+    await act(async () => {
+      f.group('process:content', [blank.key, image.key, code.key])
+      f.set([blank, image, code], entries)
+      view.rerender(f.tree())
+    })
+    await until(() => view.container.querySelector('pre') !== null)
+    const content = view.container.querySelector('[data-step-process-content]')!
+    const [emptySeat, imageSeat, codeSeat] = Array.from(content.children)
+    expect(layout.collapses(emptySeat!)).toBe(true)
+    expect(layout.nativeGroupSpaces(imageSeat!)).toBe(true)
+    expect(layout.groupSpaces(emptySeat!)).toBe(false)
+    expect(layout.groupSpaces(imageSeat!)).toBe(false)
+    expect(layout.groupSpaces(codeSeat!)).toBe(true)
+    expect(layout.collapses(imageSeat!)).toBe(false)
+    expect(layout.collapses(codeSeat!)).toBe(false)
+    expect(imageSeat!.querySelector('img')).not.toBeNull()
+    await act(async () => {
+      f.set([blank, image, assistant(code.key, '', { status: 'interrupted', blocks: [] })], entries)
+      view.rerender(f.tree())
+    })
+    expect(content.children[2]).toBe(codeSeat)
+    expect(codeSeat!.textContent).toContain('官方:message.stopped')
+    expect(layout.groupSpaces(codeSeat!)).toBe(true)
+    expect(layout.collapses(codeSeat!)).toBe(false)
+    await act(async () => { f.preferences.set({ ...f.preferences.getSnapshot(), enabled: false }) })
+    expect(layout.groupSpaces(imageSeat!)).toBe(true)
+    expect(content.children[1]).toBe(imageSeat)
   })
 
   it('keeps a native image visible even when the response has no text', async () => {

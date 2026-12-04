@@ -76,3 +76,26 @@
   + [data-chat-flow-kind="user"] {
   --dsh-chat-flow-gap: initial;
 }
+
+/* Process-group members have their own flex column, without a flowScope child.
+   The native group tests Seat :empty, but even an unadmitted renderer leaves
+   its display:contents slot inside that Seat. Each queued member would thus
+   add another 4px before the running status. Recompute the group's spacing
+   inside this playback flow, keeping the native seats and keyed renderers. */
+:global([data-slot="conversation.chat.flow"]):has(> .flowScope)
+  :global([data-step-process-content][data-chat-flow]) > [data-chat-node-key][data-chat-flow-key]:not([hidden]) {
+  margin-top: 0;
+}
+
+:global([data-slot="conversation.chat.flow"]):has(> .flowScope)
+  :global([data-step-process-content])
+  > [data-chat-flow-key]:not([hidden]):not(:empty):not(:has(> [data-slot="conversation.chat.node"]:empty)):not(:is(
+    :has(> [data-slot="conversation.chat.node"] > .projectionAnchor + div:last-child > div:only-child):not(:has(> [data-slot="conversation.chat.node"] > .projectionAnchor + div:last-child > div:only-child > :not(div:empty))),
+    :has(> [data-slot="conversation.chat.node"] > .atomicHost:only-child:empty)
+  ))
+  ~ [data-chat-flow-key]:not([hidden]):not(:empty):not(:has(> [data-slot="conversation.chat.node"]:empty)):not(:is(
+    :has(> [data-slot="conversation.chat.node"] > .projectionAnchor + div:last-child > div:only-child):not(:has(> [data-slot="conversation.chat.node"] > .projectionAnchor + div:last-child > div:only-child > :not(div:empty))),
+    :has(> [data-slot="conversation.chat.node"] > .atomicHost:only-child:empty)
+  )) {
+  margin-top: var(--dsh-chat-flow-gap, 4px);
+}
