@@ -1,6 +1,6 @@
 # 架构与源码导航
 
-本文面向 `0.11.0-rebuild.26`，依据当前 [package.json](../package.json)、[Host 入口](../src/index.ts) 和 [浏览器入口](../src/client/index.ts) 的实际源码整理。先说明功能如何连接，再提供文件地图。这里描述的是代码行为与验证范围，不是设备帧率或视觉效果的保证。
+本文面向 `0.11.0-rebuild.28`，依据当前 [package.json](../package.json)、[Host 入口](../src/index.ts) 和 [浏览器入口](../src/client/index.ts) 的实际源码整理。先说明功能如何连接，再提供文件地图。这里描述的是代码行为与验证范围，不是设备帧率或视觉效果的保证。
 
 ## 1. 这个插件负责什么
 
@@ -65,6 +65,7 @@ src/
     ├── sessionPlaybackReact.tsx        Flow scope、来源注册、节点投影与 reasoning 交互
     ├── sessionPlayback.ts             无 React 依赖的会话单时钟播放队列
     ├── usePlaybackDomText.ts           原生卡片可见 Text 节点与共享队列之间的桥
+    ├── playbackLayoutState.ts          缓存原生 Seat/slot 的结构空态，按状态切换更新间距标记
     ├── reasoningPlayback.ts           signature 过滤、原生思考摘要与预览投影
     ├── streamPresets.ts               当前播放入口使用的 preset 数据
     ├── FollowHost.tsx                 节点与底部跟随 hook 的连接层
@@ -260,15 +261,15 @@ wire index 可能稀疏，不能直接当作 `node.data.blocks` 下标。`alignS
 
 原生 Flow 对空行的判断与 React 组件是否“没有可见文字”不是同一回事。一个保留了实例的空 Markdown 外壳、或一个里面只有空 slot 的 Seat，都可能不是 CSS 的 `:empty`，继而被原生兄弟选择器计算出额外 margin。
 
-[SessionPlaybackAssistant.module.css](../src/client/SessionPlaybackAssistant.module.css) 与连接层分工如下：
+[布局状态控制器](../src/client/playbackLayoutState.ts)、[SessionPlaybackAssistant.module.css](../src/client/SessionPlaybackAssistant.module.css) 与连接层分工如下：
 
 1. **真正未入场**：Assistant 返回 `null`，使 `conversation.chat.node` slot 本身保持空。
 2. **实例已挂载但 Markdown 渲染为空**：只隐藏实际 `div:empty` 包装，并把识别出的空 Assistant/atomic 行高度、最小高度和上下 margin 归零。图片、代码、disclosure、停止标记即使没有普通 `textContent`，也不能被当作空白删除。
-3. **顶层 Flow**：在活跃 `.flowScope` 标记范围内重建“参与间距的有效兄弟”筛选，排除空 slot 与保留空壳；沿用 `--dsh-chat-flow-gap`，保留加载更早历史控件后的首行间距。
+3. **顶层 Flow**：连接层在真实 Flow 上绑定布局控制器，以 `data-smooth-layout-item` 缓存节点是否参与间距，以 `data-smooth-empty` 识别两类保留空壳。仅在结构空态变化时写回标记，CSS 不再用祖先 `:has(...)` 反复推导内部 Markdown 结构；沿用 `--dsh-chat-flow-gap`，保留加载更早历史控件后的首行间距。
 4. **相邻行特殊间距**：空 response/command/context/retry 不应让下一行误继承 response/process 等分支的额外间距，同时保留后继行自己的原生策略。
 5. **过程分组内部**：分组内容有自己的 flex 列，顶层规则不会自动覆盖它。当前规则在本播放 Flow 内，对 `[data-step-process-content]` 的有效成员重新计算 sibling margin，避免大量排队 Seat 每个叠加一段空白，把 running 状态越推越远。
 
-这些选择器有意依赖当前原生 DOM 标记和结构。升级 DSH 后若结构改变，应复核真实 slot/Seat/Markdown 层级及回归测试，不能只继续提高 CSS 优先级。
+布局控制器的浅层判定有意依赖当前原生 DOM 标记和结构，不能用 `textContent.trim()` 判断空态。初次扫描 Flow 后，新增分组只在新增子树内发现；移除通过已跟踪的祖先索引清理，浅层结构按受影响的行去重重判。普通深层正文的字符追加不触发布局观察器；直接文本节点由空变非空等会影响 `:empty` 的边界，及 slot、steering、投影 class 的原位变化由窄观察补足。新增非空子树仍需检查其中是否有分组，这不等于每次扫描既有历史。禁用或卸载时清理插件标记，并保留原生节点与样式。升级 DSH 后若结构改变，应复核真实 slot/Seat/Markdown 层级及回归测试，不能只继续提高 CSS 优先级。此优化减少的是插件的结构推导依赖，不代表已测得真实 WebView 帧率收益。
 
 ## 8. 辅助优化与兼容代码的真实用途
 

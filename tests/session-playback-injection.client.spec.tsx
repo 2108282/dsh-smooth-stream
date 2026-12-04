@@ -90,7 +90,9 @@ function layoutStyles() {
   const group = readFileSync('node_modules/@deepseek-ai/dsh-client-ui-chat/src/client/chat/ChatGroupSeat.module.css', 'utf8')
   const rules = [
     native.match(/\/\* The flow slot's[\s\S]*?\n\}/)?.[0],
-    native.match(/\.flowItem\[data-chat-group-part="response"\][\s\S]*?\n\}/)?.[0],
+    native.slice(native.indexOf('/* Process rows'), native.indexOf('/* Settled-flow')),
+    native.slice(native.indexOf("/* The Turn header has"), native.indexOf("/* A completed Turn's")),
+    native.match(/^\.running \{[\s\S]*?\n\}/m)?.[0],
     native.match(/^\.flowItem:is\(:empty, :has\(> \[data-slot="conversation.chat.node"\]:empty\)\)[\s\S]*?\n\}/m)?.[0],
     group.match(/\.content > :not\(\[hidden\]\):not\(:empty\) ~ [\s\S]*?\n\}/)?.[0],
   ]
@@ -103,7 +105,7 @@ function layoutStyles() {
   const style = document.createElement('style')
   // Vitest's CSS module proxy resolves property reads but has no own entries.
   style.textContent = resolve(rules.join('\n'), Object.fromEntries(
-    ['column', 'textInteraction', 'flowItem', 'older'].map(name => [name, nativeChatCss[name]!]).concat([
+    ['column', 'textInteraction', 'flowItem', 'older', 'running'].map(name => [name, nativeChatCss[name]!]).concat([
       ['content', nativeGroupCss.content!],
     ])))
     + '\n' + resolve(readFileSync('src/client/SessionPlaybackAssistant.module.css', 'utf8'), Object.fromEntries(
@@ -112,13 +114,9 @@ function layoutStyles() {
   const parsed = Array.from(style.sheet!.cssRules) as CSSStyleRule[]
   // Keep the parsed production rules, without asking nwsapi to match them.
   style.remove()
-  const collapse = parsed.filter(rule => rule.style.height === '0').at(-1)!
-  const hideHost = parsed.find(rule => rule.style.display === 'none' && rule.selectorText.includes(projectionCss.atomicHost!))!
-  const space = parsed.findLast(rule => rule.style.getPropertyValue('margin-top').includes('var(')
-    && !rule.selectorText.includes('[data-step-process-content]'))!
   const nativeGroupSpace = parsed.find(rule => rule.selectorText.includes(`.${nativeGroupCss.content}`))!
-  // Only group margin rules compete here. Unlike source order alone, the
-  // selector's specificity must let the reset beat the shipped group rule.
+  // Resolve each selector-list branch separately: an unmatched high-specificity
+  // branch must never lend its weight to another matching branch in the rule.
   const specificity = (selector: Selector): number => selector.reduce((score, part) => {
     if (part.type === 'id') return score + 1_000_000
     if (part.type === 'type' || part.type === 'pseudo-element') return score + 1
@@ -135,34 +133,61 @@ function layoutStyles() {
     }
     return score + 1_000
   }, 0)
-  const marginRules = parsed.filter(rule => rule.style.getPropertyValue('margin-top') !== ''
-    && (rule === nativeGroupSpace || rule.selectorText.includes('[data-step-process-content]')))
-    .map((rule, index) => {
-      let weight = 0
-      transform({ filename: 'group-spacing.css', code: Buffer.from(`${rule.selectorText} { margin-top: 0 }`),
-        visitor: { Rule: { style(parsedRule) {
-          // These group rules are single selectors, so there is no unmatched
-          // selector-list branch that could incorrectly raise specificity.
-          expect(parsedRule.value.selectors).toHaveLength(1)
-          weight = specificity(parsedRule.value.selectors[0]!)
-        } } },
-      })
-      return { rule, index, weight }
-    }).sort((left, right) => left.weight - right.weight || left.index - right.index)
-  expect(marginRules.find(({ rule }) => rule === nativeGroupSpace)?.weight).toBe(6_000)
-  const clearGap = parsed.find(rule => rule.style.getPropertyValue('--dsh-chat-flow-gap') === 'initial')!
+  const splitSelectors = (text: string): string[] => {
+    const branches: string[] = []
+    let start = 0
+    let depth = 0
+    let quote = ''
+    for (let index = 0; index < text.length; index++) {
+      const char = text[index]!
+      if (char === '\\') { index++; continue }
+      if (quote !== '') { if (char === quote) quote = ''; continue }
+      if (char === '"' || char === "'") { quote = char; continue }
+      if (char === '(' || char === '[') depth++
+      else if (char === ')' || char === ']') depth--
+      else if (char === ',' && depth === 0) { branches.push(text.slice(start, index).trim()); start = index + 1 }
+    }
+    branches.push(text.slice(start).trim())
+    return branches
+  }
+  const cascade = parsed.flatMap((rule, index) => splitSelectors(rule.selectorText).map(selector => {
+    let weight = 0
+    transform({ filename: 'layout-cascade.css', code: Buffer.from(`${selector} { margin-top: 0 }`),
+      visitor: { Rule: { style(parsedRule) {
+        expect(parsedRule.value.selectors).toHaveLength(1)
+        weight = specificity(parsedRule.value.selectors[0]!)
+      } } },
+    })
+    return { rule, index, selector, weight }
+  }))
+  expect(cascade.find(({ rule }) => rule === nativeGroupSpace)?.weight).toBe(6_000)
+  const topNative = cascade.filter(({ rule }) => rule === parsed[0])
+  expect(topNative.map(({ weight }) => weight)).toEqual([11_000, 8_000])
+  const topReset = cascade.filter(({ rule }) => rule.style.getPropertyValue('margin-top') === '0'
+    && rule.selectorText.includes('[data-slot="conversation.chat.flow"]'))
+  expect(topReset.map(({ weight }) => weight)).toEqual([8_000, 12_000, 9_000])
   const selectors = new DOMSelector(window, document, { maxLength: 16384 })
-  const matches = (rule: CSSStyleRule, node: Element) => {
-    selectors.clear()
-    return selectors.matches(rule.selectorText, node)
+  const winningValue = (node: Element, property: string, nativeOnly = false): string | undefined => {
+    const candidates = cascade.filter(({ rule, selector }) => {
+      if (nativeOnly && rule.selectorText.includes('data-smooth-')) return false
+      if (rule.style.getPropertyValue(property) === '') return false
+      selectors.clear()
+      return selectors.matches(selector, node)
+    }).sort((left, right) => {
+      const importance = (rule: CSSStyleRule) => Number(rule.style.getPropertyPriority(property) === 'important')
+      return importance(left.rule) - importance(right.rule) || left.weight - right.weight || left.index - right.index
+    })
+    return candidates.at(-1)?.rule.style.getPropertyValue(property)
   }
   return {
-    collapses: (node: Element) => matches(collapse, node),
-    hidesHost: (node: Element) => matches(hideHost, node),
-    spaces: (node: Element) => matches(space, node),
-    nativeGroupSpaces: (node: Element) => matches(nativeGroupSpace, node),
-    groupSpaces: (node: Element) => marginRules.findLast(({ rule }) => matches(rule, node))?.rule.style.getPropertyValue('margin-top').includes('var(') ?? false,
-    clearsInheritedGap: (node: Element) => matches(clearGap, node),
+    collapses: (node: Element) => winningValue(node, 'height') === '0',
+    hidesHost: (node: Element) => winningValue(node, 'display') === 'none',
+    spaces: (node: Element) => winningValue(node, 'margin-top')?.includes('var(') ?? false,
+    nativeGroupSpaces: (node: Element) => winningValue(node, 'margin-top', true)?.includes('var(') ?? false,
+    groupSpaces: (node: Element) => winningValue(node, 'margin-top')?.includes('var(') ?? false,
+    clearsInheritedGap: (node: Element) => winningValue(node, '--dsh-chat-flow-gap') === 'initial',
+    gapValue: (node: Element) => winningValue(node, '--dsh-chat-flow-gap'),
+    marginTop: (node: Element) => winningValue(node, 'margin-top'),
   }
 }
 
@@ -849,13 +874,21 @@ describe('session playback injected into the official flow and keyed renderers',
       const outer = seat.parentElement!
       expect(layout.collapses(outer)).toBe(true)
       expect(layout.spaces(outer)).toBe(false)
+      expect(outer.getAttribute('data-smooth-empty')).toBe('assistant')
+      expect(seat.getAttribute('data-smooth-empty')).toBe('assistant')
+      expect(outer.getAttribute('data-smooth-layout-item')).toBe('empty')
+      expect(outer.parentElement?.hasAttribute('data-smooth-layout')).toBe(true)
       await until(() => seat.textContent === 'Visible response', () => {
         if (seat.textContent === '') expect(layout.collapses(outer)).toBe(true)
       })
       expect(layout.collapses(outer)).toBe(false)
+      expect(outer.hasAttribute('data-smooth-empty')).toBe(false)
+      expect(seat.hasAttribute('data-smooth-empty')).toBe(false)
+      expect(outer.getAttribute('data-smooth-layout-item')).toBe('content')
       expect(seat.querySelector('[data-streaming]')).toBe(native)
       await act(async () => { f.preferences.set({ ...f.preferences.getSnapshot(), enabled: false }) })
       expect(layout.collapses(outer)).toBe(false)
+      expect(view.container.querySelector('[data-smooth-layout], [data-smooth-layout-item], [data-smooth-empty]')).toBeNull()
     })
 
   it.each([false, true].flatMap(thinkAutoExpand => [
@@ -910,15 +943,18 @@ describe('session playback injected into the official flow and keyed renderers',
     expect(layout.collapses(empty)).toBe(true)
     expect(layout.spaces(empty)).toBe(false)
     expect(layout.spaces(card)).toBe(false)
+    expect(layout.marginTop(empty)).toBe('0')
+    expect(layout.marginTop(card)).toBe('0')
     expect(layout.clearsInheritedGap(card)).toBe(true)
     // A real predecessor restores the normal gap. The older-history control
     // also keeps its own initial gap, without making the empty row count.
     const flow = empty.parentElement!
     const preceding = document.createElement('div')
     preceding.textContent = 'native user input'
-    flow.insertBefore(preceding, empty)
+    await act(async () => { flow.insertBefore(preceding, empty) })
     expect(layout.spaces(card)).toBe(true)
-    preceding.remove()
+    expect(layout.marginTop(empty)).toBe('0')
+    await act(async () => { preceding.remove() })
     const older = document.createElement('button')
     older.textContent = 'older history'
     flow.before(older)
@@ -930,6 +966,32 @@ describe('session playback injected into the official flow and keyed renderers',
     card.removeAttribute('data-chat-group-part')
     card.setAttribute('data-chat-running', '')
     expect(layout.clearsInheritedGap(card)).toBe(false)
+    card.classList.add(nativeChatCss.running!)
+    expect(layout.gapValue(card)).toBe('12px')
+    card.classList.remove(nativeChatCss.running!)
+    card.removeAttribute('data-chat-running')
+    for (const kind of ['question-reply', 'turn-process']) {
+      card.setAttribute('data-chat-flow-kind', kind)
+      // Native response adjacency wins over the Turn header's own 16px rule.
+      expect(layout.gapValue(card)).toBe('12px')
+    }
+    empty.removeAttribute('data-chat-group-part')
+    expect(layout.gapValue(card)).toBe('16px')
+    empty.setAttribute('data-chat-group-part', 'response')
+    card.setAttribute('data-chat-flow-kind', 'tool-call')
+    const steering = document.createElement('div')
+    steering.setAttribute('data-chat-steering-batch', 'start')
+    const slot = card.querySelector('[data-slot="conversation.chat.node"]')!
+    await act(async () => { slot.append(steering) })
+    expect(card.hasAttribute('data-smooth-steering')).toBe(true)
+    expect(layout.gapValue(card)).toBe('calc(44px + var(--dsh-content-font-delta, 0px))')
+    await act(async () => { steering.remove() })
+    expect(card.hasAttribute('data-smooth-steering')).toBe(false)
+    expect(layout.clearsInheritedGap(card)).toBe(true)
+    empty.removeAttribute('data-chat-group-part')
+    empty.classList.add(nativeChatCss.running!)
+    card.setAttribute('data-pending-steering', '')
+    expect(layout.gapValue(card)).toBe('0px')
   })
 
   it('does not accumulate sibling margins on queued seats inside the shipped process group', async () => {
@@ -957,6 +1019,8 @@ describe('session playback injected into the official flow and keyed renderers',
     expect(waiting.every(seat => !seat.matches(':empty'))).toBe(true)
     expect(waiting.filter(layout.nativeGroupSpaces)).toHaveLength(32)
     expect(waiting.filter(layout.groupSpaces)).toHaveLength(0)
+    expect(waiting.every(seat => layout.marginTop(seat) === '0')).toBe(true)
+    expect(content.hasAttribute('data-smooth-layout-group')).toBe(true)
     await act(async () => { f.set([head(true), ...queued], entries); view.rerender(f.tree()) })
     await until(() => content.querySelector('aside') !== null)
     expect(content.children[1]).toBe(seats[1])
@@ -1000,6 +1064,7 @@ describe('session playback injected into the official flow and keyed renderers',
     await act(async () => { f.preferences.set({ ...f.preferences.getSnapshot(), enabled: false }) })
     expect(layout.groupSpaces(imageSeat!)).toBe(true)
     expect(content.children[1]).toBe(imageSeat)
+    expect(view.container.querySelector('[data-smooth-layout], [data-smooth-layout-group], [data-smooth-layout-item], [data-smooth-empty]')).toBeNull()
   })
 
   it('keeps a native image visible even when the response has no text', async () => {
@@ -1059,14 +1124,24 @@ describe('session playback injected into the official flow and keyed renderers',
     expect(layout.hidesHost(host)).toBe(true)
     const outer = host.closest('[data-chat-node-key]')!
     expect(layout.collapses(outer)).toBe(true)
+    expect(outer.getAttribute('data-smooth-empty')).toBe('atomic')
     expect(mounts).toBe(1)
     await act(async () => { state.set(true) })
     expect(view.container.querySelector(`.${projectionCss.atomicHost}`)).toBe(host)
     expect(host.matches(':empty')).toBe(false)
     expect(layout.hidesHost(host)).toBe(false)
     expect(layout.collapses(outer)).toBe(false)
+    expect(outer.hasAttribute('data-smooth-empty')).toBe(false)
     expect(host.querySelector('button > svg')).not.toBeNull()
     expect(mounts).toBe(1)
+    await act(async () => { state.set(false) })
+    expect(view.container.querySelector(`.${projectionCss.atomicHost}`)).toBe(host)
+    expect(layout.hidesHost(host)).toBe(true)
+    expect(layout.collapses(outer)).toBe(true)
+    expect(outer.getAttribute('data-smooth-empty')).toBe('atomic')
+    expect(mounts).toBe(1)
+    await act(async () => { f.preferences.set({ ...f.preferences.getSnapshot(), enabled: false }) })
+    expect(view.container.querySelector('[data-smooth-layout], [data-smooth-layout-item], [data-smooth-empty]')).toBeNull()
   })
 
   it('keeps an initially empty running assistant slot empty while its first live block waits', async () => {
@@ -1624,7 +1699,7 @@ describe('session playback injected into the official flow and keyed renderers',
   })
 
   it.each([false, true])('retains real history, groups and a live source across Suspense hiding (strict=%s)', async (strict: boolean) => {
-    const f = fixture({ strict })
+    const f = fixture({ strict, nativeLayout: true })
     const history = [assistant('assistant:0', 'already read', { closed: true }), tool('tool:1')]
     f.group('process:1', ['tool:1'])
     const seats = [entry('assistant:0'), { kind: 'group', key: 'process:1' } as Entry]
@@ -1648,6 +1723,10 @@ describe('session playback injected into the official flow and keyed renderers',
     const tree = () => createElement(Suspense, { fallback: createElement('output', null, 'waiting for reconnect') }, f.tree())
     const view = render(tree())
     await paint(2)
+    const layoutFlow = view.container.querySelector('[data-slot="conversation.chat.flow"]')!
+    expect(layoutFlow.hasAttribute('data-smooth-layout')).toBe(true)
+    expect(layoutFlow.classList.contains(projectionCss.flowScope!)).toBe(true)
+    expect(layoutFlow.querySelector('[data-smooth-layout-item]')).not.toBeNull()
     const scope = captured.scope
     if (scope === null) throw new Error('expected a playback scope')
     const answer = 'live response after tool '.repeat(20)
@@ -1664,10 +1743,17 @@ describe('session playback injected into the official flow and keyed renderers',
     await act(async () => { suspended = true; view.rerender(tree()) })
     expect(view.getByText('waiting for reconnect')).toBeTruthy()
     await act(async () => { await Promise.resolve() })
+    expect(layoutFlow.hasAttribute('data-smooth-layout')).toBe(false)
+    expect(layoutFlow.classList.contains(projectionCss.flowScope!)).toBe(false)
+    expect(layoutFlow.querySelector('[data-smooth-layout-item],[data-smooth-empty],[data-smooth-steering]')).toBeNull()
     expect(owners.map(owner => [...scope.sourceIds(owner)])).toEqual(sources)
     expect(scope.playback.readCurrent(liveId).text).toBe(prefix)
 
     await act(async () => { suspended = false; resolveGate(); await Promise.resolve() })
+    expect(view.container.querySelector('[data-slot="conversation.chat.flow"]')).toBe(layoutFlow)
+    expect(layoutFlow.hasAttribute('data-smooth-layout')).toBe(true)
+    expect(layoutFlow.classList.contains(projectionCss.flowScope!)).toBe(true)
+    expect(layoutFlow.querySelector('[data-smooth-layout-item]')).not.toBeNull()
     expect(captured.scope).toBe(scope)
     expect(owners.map(owner => [...scope.sourceIds(owner)])).toEqual(sources)
     expect(text(view.container, 'assistant:0')).toBe('already read')
@@ -1677,6 +1763,9 @@ describe('session playback injected into the official flow and keyed renderers',
     expect(scope.playback.readCurrent(liveId).text.length).toBeGreaterThan(prefix.length)
     view.unmount()
     await act(async () => { await Promise.resolve() })
+    expect(layoutFlow.hasAttribute('data-smooth-layout')).toBe(false)
+    expect(layoutFlow.classList.contains(projectionCss.flowScope!)).toBe(false)
+    expect(layoutFlow.querySelector('[data-smooth-layout-item],[data-smooth-empty],[data-smooth-steering]')).toBeNull()
     expect(scope.sourceIds(owners[0]!)).toEqual([])
   })
 

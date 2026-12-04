@@ -10,6 +10,7 @@ import { SessionPlayback, type PlaybackDisplay, type PlaybackSegment } from './s
 import { createEntryBaseline, type EntryBaseline } from './entryBaseline.ts'
 import { FollowHost } from './FollowHost.tsx'
 import { usePlaybackDomText } from './usePlaybackDomText.ts'
+import { observePlaybackLayout } from './playbackLayoutState.ts'
 import { reasoningSummary, reasoningPreviewProjection, visibleReasoningText } from './reasoningPlayback.ts'
 import { debugRuntime } from './debugRuntime.ts'
 import { notifyFollowCommit } from './teleprompterGlide.ts'
@@ -582,6 +583,16 @@ function SessionPlaybackFlowScope({ Inner, props, settings, managedNodeKinds, bu
   // in place rather than rebuilding it from the whole loaded event window.
   const baseline = useMemo(() => createEntryBaseline(String(props.sessionId)), [])
   const scope = useMemo(() => new PlaybackScope(baseline), [baseline])
+  const layoutAnchor = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const flow = layoutAnchor.current?.parentElement
+    if (!active || flow?.getAttribute('data-slot') !== 'conversation.chat.flow') return
+    flow.classList.add(css.flowScope!)
+    const stop = observePlaybackLayout(flow, {
+      projectionAnchor: css.projectionAnchor!, atomicHost: css.atomicHost!,
+    })
+    return () => { stop(); flow.classList.remove(css.flowScope!) }
+  }, [active])
   scope.baselineRevision = useSyncExternalStore(baseline.subscribe, baseline.getSnapshot, baseline.getSnapshot)
   scope.preferences = preferences
   scope.active = active
@@ -592,6 +603,29 @@ function SessionPlaybackFlowScope({ Inner, props, settings, managedNodeKinds, bu
     scope.playback.configure({ charsPerSecond: PRESET_CONFIG[preset].defaultCps, tuning })
     scope.playback.setEnabled(active)
   }, [scope, baseline, active, preset, tuning])
+  useEffect(() => {
+    // Android WebView may retain a requestAnimationFrame handle while the
+    // renderer is backgrounded but drop the callback itself.  The playback
+    // engine must be explicitly re-armed when the page/native surface returns.
+    const wake = (): void => { scope.playback.wake() }
+    const onVisibility = (): void => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') wake()
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('dsha:foreground', wake)
+      window.addEventListener('pageshow', wake)
+      window.addEventListener('focus', wake)
+    }
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('dsha:foreground', wake)
+        window.removeEventListener('pageshow', wake)
+        window.removeEventListener('focus', wake)
+      }
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [scope])
   // Suspense hiding cleans up layout effects but retains this scope. Only a
   // passive lifetime cleanup may dispose it; the generation guards StrictMode.
   useEffect(() => {
@@ -680,7 +714,7 @@ function SessionPlaybackFlowScope({ Inner, props, settings, managedNodeKinds, bu
   }) : []
   const context = useMemo(() => ({ scope, active }), [scope, active])
   return createElement(PlaybackContext.Provider, { value: context }, ...sources,
-    createElement('template', { key: 'layout-scope', hidden: true, className: active ? css.flowScope : undefined }),
+    createElement('template', { key: 'layout-scope', ref: layoutAnchor, hidden: true }),
     createElement(Inner, { ...props, key: 'official-flow', useGroupAction, useChatGroup: useChatGroup as ChatFlowSlotProps['useChatGroup'] }))
 }
 

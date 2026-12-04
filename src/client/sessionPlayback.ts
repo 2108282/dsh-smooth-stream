@@ -142,6 +142,8 @@ export class SessionPlayback {
   private enabled = true
   private disposed = false
   private frame: number | undefined
+  /** Invalidates callbacks that the host delivers after cancellation. */
+  private frameToken = 0
   private lastFrameTime: number | undefined
   private wholeChars = 0
   private revision = 0
@@ -444,6 +446,24 @@ export class SessionPlayback {
     } else {
       this.adoptAll()
     }
+  }
+
+  /**
+   * Re-arm the clock after a page/native lifecycle pause.
+   *
+   * WebView can stop delivering a queued RAF while retaining its numeric
+   * handle.  In that state the normal `frame !== undefined` guard treats the
+   * queue as alive forever, so later stream updates never schedule another
+   * callback.  Cancelling the stale handle and rebuilding the pump is safe for
+   * both a real pending callback and a callback that was already discarded by
+   * the host.
+   */
+  wake(): void {
+    if (this.disposed) return
+    this.cancelPendingFrame()
+    this.resetClock()
+    if (this.enabled) this.queuePump()
+    else this.queuePublish()
   }
 
   /** Disable once across all sources; later edits adopt only their touched IDs. */
@@ -849,7 +869,11 @@ export class SessionPlayback {
     }
     if (this.frame !== undefined) return
     if (this.lastFrameTime === undefined) this.lastFrameTime = this.now()
-    this.frame = this.requestFrame(() => this.onFrame())
+    const token = ++this.frameToken
+    this.frame = this.requestFrame(() => {
+      if (token !== this.frameToken) return
+      this.onFrame()
+    })
   }
 
   private onFrame(): void {
@@ -930,6 +954,7 @@ export class SessionPlayback {
   }
 
   private cancelPendingFrame(): void {
+    this.frameToken++
     if (this.frame === undefined) return
     this.cancelFrame(this.frame)
     this.frame = undefined

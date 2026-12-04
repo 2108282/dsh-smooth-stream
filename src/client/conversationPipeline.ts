@@ -13,6 +13,7 @@ interface Pipeline {
   readonly checks: Set<Enabled>
   readonly bindings: Set<BindingPatch>
   bindingMethod: MethodPatch | undefined
+  lifecycleCleanup: (() => void) | undefined
 }
 
 interface PendingFrame {
@@ -82,6 +83,25 @@ function isEnabled(patch: BindingPatch): boolean {
   return false
 }
 
+/** Flush one intercepted publication whose RAF callback was lost by WebView. */
+function recoverPending(patch: BindingPatch): void {
+  const pending = patch.pending
+  if (pending === undefined || patch.binding.frame !== pending.id) return
+  patch.pending = undefined
+  if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(pending.id)
+  patch.binding.frame = undefined
+  if (!isEnabled(patch)) {
+    Reflect.apply(patch.method.original, patch.binding, pending.args)
+    return
+  }
+  const flush = patch.binding.flush
+  if (typeof flush === 'function') Reflect.apply(flush, patch.binding, [])
+}
+
+function recoverPipeline(pipeline: Pipeline): void {
+  for (const patch of pipeline.bindings) recoverPending(patch)
+}
+
 function patchBinding(pipeline: Pipeline, value: unknown): void {
   if (!isRecord(value) || typeof value.publish !== 'function' || typeof value.flush !== 'function') return
   let patch = patchedBindings.get(value)
@@ -130,7 +150,7 @@ export function installConversationPipeline(service: unknown, enabled: Enabled):
   if (!isRecord(service)) return () => {}
   let pipeline = pipelines.get(service)
   if (!pipeline) {
-    pipeline = { checks: new Set(), bindings: new Set(), bindingMethod: undefined }
+    pipeline = { checks: new Set(), bindings: new Set(), bindingMethod: undefined, lifecycleCleanup: undefined }
     pipelines.set(service, pipeline)
     const owner = pipeline
     const original = service.binding
@@ -141,6 +161,22 @@ export function installConversationPipeline(service: unknown, enabled: Enabled):
         return binding
       }
       pipeline.bindingMethod = installMethod(service, 'binding', installed)
+    }
+    if (typeof window !== 'undefined') {
+      const wake = (): void => recoverPipeline(pipeline!)
+      const onVisibility = (): void => {
+        if (typeof document === 'undefined' || document.visibilityState !== 'hidden') wake()
+      }
+      window.addEventListener('dsha:foreground', wake)
+      window.addEventListener('pageshow', wake)
+      window.addEventListener('focus', wake)
+      if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
+      pipeline.lifecycleCleanup = () => {
+        window.removeEventListener('dsha:foreground', wake)
+        window.removeEventListener('pageshow', wake)
+        window.removeEventListener('focus', wake)
+        if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
+      }
     }
   }
   // A distinct lease makes duplicate installs with the same predicate independently disposable.
@@ -156,6 +192,8 @@ export function installConversationPipeline(service: unknown, enabled: Enabled):
     active = false
     owner.checks.delete(lease)
     if (owner.checks.size > 0) return
+    owner.lifecycleCleanup?.()
+    owner.lifecycleCleanup = undefined
     if (owner.bindingMethod) restoreMethod(owner.bindingMethod)
     pipelines.delete(service)
     for (const patch of owner.bindings) {

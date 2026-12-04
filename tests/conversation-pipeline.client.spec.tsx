@@ -165,6 +165,19 @@ describe('installConversationPipeline', () => {
     expect(binding.publications).toEqual(['none'])
   })
 
+  it('flushes an intercepted publication when foreground drops its RAF callback', () => {
+    const binding = new Binding()
+    install(createService([binding]))
+    binding.publish('animation-frame')
+    expect(binding.frame).toBeDefined()
+    frames.clear()
+
+    window.dispatchEvent(new Event('dsha:foreground'))
+
+    expect(binding.frame).toBeUndefined()
+    expect(binding.flush).toHaveBeenCalledTimes(1)
+  })
+
   it('uses the current enabled and fastPipeline flags on every publication', () => {
     const binding = new Binding()
     const flags = { enabled: false, fastPipeline: true }

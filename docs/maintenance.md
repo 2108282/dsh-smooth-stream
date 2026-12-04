@@ -1,6 +1,6 @@
 # 开发与维护指南
 
-适用版本：`0.11.0-rebuild.26`。日常开关与调参见 [主说明](../README.md)，模块职责和完整源码树见 [架构指南](architecture.md)。
+适用版本：`0.11.0-rebuild.28`。日常开关与调参见 [主说明](../README.md)，模块职责和完整源码树见 [架构指南](architecture.md)。
 
 ## 源码与安装包的区别
 
@@ -50,7 +50,7 @@ Git 仓库用于开发，包含源码、测试、基准、诊断脚本、旧复�
 | 思考摘要、展开正文与手动接管 | [reasoningPlayback](../src/client/reasoningPlayback.ts)、[sessionPlaybackReact](../src/client/sessionPlaybackReact.tsx) | [思考测试](../tests/reasoning-playback.client.spec.tsx)、[播放控制测试](../tests/playback-controls.client.spec.tsx) |
 | 原生插槽包装与卸载恢复 | [rendererAdapter](../src/client/rendererAdapter.ts)、[flowPresentationAdapter](../src/client/flowPresentationAdapter.tsx) | [渲染适配测试](../tests/renderer-adapter.client.spec.tsx)、[注入测试](../tests/session-playback-injection.client.spec.tsx) |
 | 滚动、预留空间、样式所有权与清理 | [FollowHost](../src/client/FollowHost.tsx)、[teleprompterGlide](../src/client/teleprompterGlide.ts) | [预留预算测试](../tests/runway-budget.client.spec.tsx)、[原生跟随测试](../tests/follow-native.client.spec.tsx)、[位移表面测试](../tests/shift-surfaces.client.spec.tsx) |
-| 空 slot 或分组队列留白 | [布局 CSS](../src/client/SessionPlaybackAssistant.module.css)、[投影层](../src/client/sessionPlaybackReact.tsx) | [注入测试](../tests/session-playback-injection.client.spec.tsx)，再检查真实 WebView 几何 |
+| 空 slot 或分组队列留白 | [布局状态](../src/client/playbackLayoutState.ts)、[布局 CSS](../src/client/SessionPlaybackAssistant.module.css)、[投影层](../src/client/sessionPlaybackReact.tsx) | [空态测试](../tests/playback-layout-state.client.spec.tsx)、[注入测试](../tests/session-playback-injection.client.spec.tsx)，再检查真实 WebView 几何 |
 | 快速发布管线 | [conversationPipeline](../src/client/conversationPipeline.ts) | [管线测试](../tests/conversation-pipeline.client.spec.tsx) |
 | 新设置、默认值与保存校验 | [settings](../src/settings.ts)、[Host 实现](../src/plugin.ts)、[API 契约](../src/settings-api.ts)、[浏览器 API](../src/client/smooth-stream-settings-api.ts)、[设置控制器](../src/client/smooth-stream-card-controller.ts) | [Host 设置测试](../tests/settings.host.spec.tsx)、[实时设置测试](../tests/runtime-settings.client.spec.tsx)、[设置卡测试](../tests/settings-card.client.spec.tsx) |
 | HUD 参数控件、指标与诊断 | [DebugPanel](../src/client/DebugPanel.tsx)、[debugRuntime](../src/client/debugRuntime.ts)、[文案](../src/client/locales.ts) | [面板测试](../tests/debug-panel.client.spec.tsx)、[设置卡测试](../tests/settings-card.client.spec.tsx) |
@@ -96,7 +96,7 @@ pnpm exec vitest run tests/session-playback.client.spec.tsx tests/entry-baseline
 3. 独立审查：检查作用范围、边界和用户操作流程。
 4. 安装到目标 profile 后的真实页面：确认版本、设置、console/插槽错误、滚动几何和录屏表现；这一步需要真实已连接界面或受支持的诊断通道。
 
-候选版 `rebuild.26` 已完成前三类本地检查，24 个文件共 577 项测试通过；分组间距修复未宣称完成第四类验证。不要用另起模拟页面、旧动图或 jsdom 截图替代目标 WebView。
+候选版的检查结果见 [rebuild.28 变更](changes-0.11.0-rebuild.28.md)。不要用另起模拟页面、旧动图或 jsdom 截图替代目标 WebView。
 
 ## 诊断和维护边界
 
@@ -115,4 +115,4 @@ pnpm exec vitest run tests/session-playback.client.spec.tsx tests/entry-baseline
 5. 推送到明确的分支。Git 提交、推送、npm 发布、profile 安装与页面刷新是不同动作，分别确认状态。
 6. 安装验证后记录真实版本、配置及观察结果，再把“尚未实机验证”改成已验证结论。
 
-本轮目标分支为 `origin/test`，并不自动代表 npm 最新版或当前 profile 已安装版本。
+本轮工作在 `test` 分支继续，包含原有前台唤醒恢复及空态标记优化；分支代码不自动代表当前 profile 已安装版本。

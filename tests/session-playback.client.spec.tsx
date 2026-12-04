@@ -64,6 +64,33 @@ afterEach(() => {
 })
 
 describe('SessionPlayback', () => {
+  it('re-arms a queue when the host drops its pending RAF callback', async () => {
+    const playback = createPlayback()
+    const text = 'queued text '.repeat(20)
+    playback.upsert('owner', [segment('source', [0], text)], true)
+    await settle()
+    expect(frames.size).toBe(1)
+    const staleCallback = [...frames.values()][0]!
+
+    // Android WebView can discard the callback while leaving the engine's
+    // numeric frame handle alive. A later source update then cannot schedule a
+    // replacement until the lifecycle wake path clears that stale handle.
+    frames.clear()
+    playback.upsert('owner', [segment('source', [0], `${text}after resume`)], true)
+    await settle()
+    expect(frames.size).toBe(0)
+
+    playback.wake()
+    await settle()
+    expect(frames.size).toBe(1)
+    staleCallback(time + 16)
+    expect(frames.size).toBe(1)
+    paint(16)
+    await settle()
+    expect(playback.read('source').text.length).toBeGreaterThan(0)
+    expect(playback.read('source').pending).toBe(true)
+  })
+
   it.each([80, 160, 320])('registers and removes %i independent history owners without rebuilding the full queue', async (count: number) => {
     const playback = createPlayback()
     const state = playback as unknown as {

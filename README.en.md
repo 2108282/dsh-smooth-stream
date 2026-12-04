@@ -2,7 +2,7 @@
 
 Session-scoped progressive playback and optional smooth scrolling for DeepSeek Harness. The plugin reuses official chat renderers and controls presentation timing without changing backend tool execution.
 
-Current `test` candidate: **0.11.0-rebuild.26**. This version filters empty queued seats inside process groups; rebuild.25's adjustable frame time limit is retained. See the [release notes](docs/changes-0.11.0-rebuild.26.md).
+Current `test` candidate: **0.11.0-rebuild.28**. This version includes foreground wake recovery and incremental empty-state markers while preserving empty-seat spacing fixes at both flow levels. See the [release notes](docs/changes-0.11.0-rebuild.28.md).
 
 [中文](README.md) · [Documentation index](docs/README.md) · [Source tree and architecture, Chinese](docs/architecture.md) · [Development and maintenance, Chinese](docs/maintenance.md) · [MIT license](LICENSE)
 
@@ -23,7 +23,7 @@ Current `test` candidate: **0.11.0-rebuild.26**. This version filters empty queu
 
 Backend tools can still run in parallel. Presentation ordering does not serialize their execution. Images and other non-text blocks are admitted as blocks rather than revealed pixel by pixel. Native running status, process-group headings and the composer Todo panel are outside the shared text queue.
 
-There is no guarantee of fixed FPS, zero layout cost or identical behavior on every WebView. Background throttling/freezing is controlled by the browser. Dedicated background recovery modes, recovery batches and forced jumps on foreground return have been removed.
+There is no guarantee of fixed FPS, zero layout cost or identical behavior on every WebView. Background throttling/freezing is controlled by the browser. Foreground events re-arm a playback clock whose callback was lost and flush pending pipeline publications. They do not force scrolling to the latest text or provide background recovery modes or batches.
 
 ## Install or upgrade
 
@@ -109,14 +109,14 @@ The [architecture guide](docs/architecture.md) maps these steps to source files.
 | A tool finished while earlier text is still playing | Frontend presentation waits independently of backend execution |
 | Progressive text is wanted without plugin scrolling | Keep smoothing enabled and turn scroll control off |
 | Settings are unavailable or read-only | The settings error/retry state, Host channel and target profile |
-| Foreground return does not jump to the latest text | There is no dedicated foreground recovery policy |
+| Foreground return does not jump to the latest text | Wake events recover playback and pipeline publication without forcing a scroll jump |
 
 ## Compatibility and verification
 
 - Manifest range: DSH `>=0.2.3-alpha.3 <0.3.0`. Sources and tests currently target the `0.2.3-alpha.3` contracts; the range does not mean every future build has been tested.
 - Node.js: `^24.22.3 || >=26.13.1`; use the pnpm version declared in the [manifest](package.json).
-- Current candidate: typecheck, 577 tests across 24 files, build and diff checks passed. Independent source/UI review passed.
-- jsdom structure, selector and lifecycle assertions do not establish real-browser pixel layout. The rebuild.26 spacing fix still needs post-install verification in the actual WebView.
+- See the [release notes](docs/changes-0.11.0-rebuild.28.md) for this candidate's verification results.
+- jsdom structure, selector and lifecycle assertions do not establish real-browser pixel layout or frame-rate gains. The incremental empty-state change still needs visual verification in the actual WebView.
 - Historical demos, site pages and old benchmark claims do not establish the current candidate's visual behavior.
 
 ## Development
