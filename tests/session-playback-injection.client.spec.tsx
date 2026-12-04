@@ -2,9 +2,10 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { Context } from '@deepseek-ai/cordis'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
+import { DOMSelector } from '@asamuzakjp/dom-selector'
 import { MarkdownDelegateProvider, MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
-  createElement, memo, StrictMode, Suspense, useRef, useState, useSyncExternalStore,
+  createElement, Fragment, memo, StrictMode, Suspense, useRef, useState, useSyncExternalStore,
   type ComponentType, type ReactElement, type ReactNode,
 } from 'react'
 import type { AssistantBlock, ChatConversationViewNode, ChatFlowSlotProps, ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
@@ -23,6 +24,7 @@ import { debugRuntime } from '../src/client/debugRuntime.ts'
 import { DEFAULT_STREAM_SETTINGS, type StreamSettings } from '../src/settings.ts'
 import { STREAM_ORDER_DATA_KEY, streamOrderDefinition, type StreamOrderData } from '../src/client/streamOrder.ts'
 import projectionCss from '../src/client/SessionPlaybackAssistant.module.css'
+import nativeChatCss from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/ChatView.module.css'
 
 type SourceNode = ChatConversationViewNode
 type AssistantOwner = ChatNodeViewProps<'assistant-step'>
@@ -77,6 +79,48 @@ async function until(check: () => boolean, inspect: () => void = () => {}): Prom
     inspect()
   }
   expect(check()).toBe(true)
+}
+
+/** Test the exact selectors against native DOM, without claiming pixel layout.
+ * jsdom 26's own matcher cannot parse the native :not(:has(...)) rules. */
+function layoutStyles() {
+  const native = readFileSync('node_modules/@deepseek-ai/dsh-client-ui-chat/src/client/chat/ChatView.module.css', 'utf8')
+  const rules = [
+    native.match(/\/\* The flow slot's[\s\S]*?\n\}/)?.[0],
+    native.match(/\.flowItem\[data-chat-group-part="response"\][\s\S]*?\n\}/)?.[0],
+    native.match(/^\.flowItem:is\(:empty, :has\(> \[data-slot="conversation.chat.node"\]:empty\)\)[\s\S]*?\n\}/m)?.[0],
+  ]
+  expect(rules.every(Boolean)).toBe(true)
+  const resolve = (text: string, names: Record<string, string>) => {
+    let result = text.replaceAll(/:global\(([^)]+)\)/g, '$1')
+    for (const [name, value] of Object.entries(names)) result = result.replaceAll(new RegExp(`\\.${name}(?![\\w-])`, 'g'), `.${value}`)
+    return result
+  }
+  const style = document.createElement('style')
+  // Vitest's CSS module proxy resolves property reads but has no own entries.
+  style.textContent = resolve(rules.join('\n'), Object.fromEntries(
+    ['column', 'textInteraction', 'flowItem', 'older'].map(name => [name, nativeChatCss[name]!])))
+    + '\n' + resolve(readFileSync('src/client/SessionPlaybackAssistant.module.css', 'utf8'), Object.fromEntries(
+      ['projectionAnchor', 'atomicHost', 'flowScope'].map(name => [name, projectionCss[name]!])))
+  document.head.append(style)
+  const parsed = Array.from(style.sheet!.cssRules) as CSSStyleRule[]
+  // Keep the parsed production rules, without asking nwsapi to match them.
+  style.remove()
+  const collapse = parsed.filter(rule => rule.style.height === '0').at(-1)!
+  const hideHost = parsed.find(rule => rule.style.display === 'none' && rule.selectorText.includes(projectionCss.atomicHost!))!
+  const space = parsed.findLast(rule => rule.style.getPropertyValue('margin-top').includes('var('))!
+  const clearGap = parsed.find(rule => rule.style.getPropertyValue('--dsh-chat-flow-gap') === 'initial')!
+  const selectors = new DOMSelector(window, document, { maxLength: 16384 })
+  const matches = (rule: CSSStyleRule, node: Element) => {
+    selectors.clear()
+    return selectors.matches(rule.selectorText, node)
+  }
+  return {
+    collapses: (node: Element) => matches(collapse, node),
+    hidesHost: (node: Element) => matches(hideHost, node),
+    spaces: (node: Element) => matches(space, node),
+    clearsInheritedGap: (node: Element) => matches(clearGap, node),
+  }
 }
 
 function cell<T>(initial: T) {
@@ -167,6 +211,40 @@ function retiringAssistant(answer: string) {
   }
 }
 
+/** Use the official visibility gate: blank initial chunks do not create a node. */
+function liveAssistant(blocks: { kind: 'text' | 'reasoning'; text: string }[]): SourceNode | undefined {
+  let nodes: readonly ConversationViewNode[] = []
+  const assembler = new ConversationNodeAssembler({
+    entries: () => [streamOrderDefinition() as unknown as ConversationNodeDefinition, assistantDefinition],
+    fallbackEntry: () => undefined,
+  }, { entries: () => [{ target: 'chat', create: () => ({
+    empty: [],
+    replace: (input: { nodes: readonly ConversationViewNode[] }) => { nodes = input.nodes; return nodes },
+    apply: (input: { upserts: readonly ConversationViewNode[] }) => {
+      const changed = new Map(nodes.map(node => [node.key, node]))
+      for (const node of input.upserts) changed.set(node.key, node)
+      nodes = [...changed.values()]
+      return nodes
+    },
+  }) }] as ConversationViewDefinition[] })
+  const event = (type: string, seq: number, data: unknown): AssemblerEntry => ({
+    type: type === 'assistant/live-chunk' ? 'transient' : 'event',
+    event: { type, seq, time: seq * 1000, data } as ConversationMatch['event'],
+  })
+  assembler.replaceWindow([
+    event('turn/start', 1, { turn: 1 }), event('step/start', 2, { turn: 1, step: 1 }),
+    ...blocks.flatMap((block, index) => [
+      event('assistant/live-chunk', 3 + index * 3, { turn: 1, step: 1, attemptId: 'live-layout',
+        chunk: { type: 'block-start', index, blockType: block.kind } }),
+      event('assistant/live-chunk', 4 + index * 3, { turn: 1, step: 1, attemptId: 'live-layout',
+        chunk: { type: block.kind === 'text' ? 'text-delta' : 'reasoning-delta', index, text: block.text } }),
+    ]),
+  ], false)
+  assembler.activateTarget('chat')
+  assembler.flush()
+  return (assembler.snapshot('chat') as readonly SourceNode[]).find(node => node.kind === 'assistant-step')
+}
+
 function assistant(key: string, text: string, options: {
   status?: 'running' | 'settled' | 'interrupted'; closed?: boolean; blocks?: AssistantBlock[]; sealed?: readonly boolean[]
   seqs?: readonly number[]; attempt?: string; wireIndices?: readonly number[]; anchorSeq?: number
@@ -214,7 +292,7 @@ function entry(key: string, groupPart?: string): Entry {
 }
 
 /** Only the shipped Inner renderers are replaced; all admission, projection and clocks are real. */
-function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolean; markdown?: boolean; officialMarkdown?: boolean; officialRetry?: boolean; children?: boolean; cold?: boolean; nativeSeats?: boolean; groupSelectors?: boolean; managedKinds?: readonly string[]; settings?: Partial<StreamSettings>; reasoningDelta?: (text: string) => string } = {}) {
+function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolean; markdown?: boolean; officialMarkdown?: boolean; officialRetry?: boolean; children?: boolean; cold?: boolean; nativeSeats?: boolean; nativeLayout?: boolean; groupSelectors?: boolean; managedKinds?: readonly string[]; settings?: Partial<StreamSettings>; reasoningDelta?: (text: string) => string } = {}) {
   const source = cell(new Map<string, SourceNode>())
   let sessionId = 'single-clock-session'
   type WireEntry = EntryBaselineWindow['entries'][number]
@@ -387,7 +465,12 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
       openFile: flow.openFile, forkAt: flow.forkAt, loadImage: flow.loadImage, inspectCall: undefined,
       useTurnData: () => undefined, children: child,
     } as unknown as ProbeOwner)
-    return options.nativeSeats ? createElement('div', { 'data-slot': 'conversation.chat.node', 'data-seat': nodeKey }, rendered) : rendered
+    const slot = options.nativeSeats || options.nativeLayout
+      ? createElement('div', { 'data-slot': 'conversation.chat.node', 'data-seat': nodeKey }, rendered) : rendered
+    return options.nativeLayout ? createElement('div', {
+      className: nativeChatCss.flowItem, 'data-chat-node-key': nodeKey,
+      'data-chat-group-part': groupPart, 'data-chat-flow-kind': node?.kind,
+    }, slot) : slot
   }
   function GroupSeat({ flow, groupKey }: { flow: ChatFlowSlotProps; groupKey: string }) {
     const [expanded, setExpanded] = useState(true)
@@ -416,7 +499,7 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
   const FlowInner = (flow: ChatFlowSlotProps) => {
     seenFlows.push(flow)
     currentPlayback = useSessionPlayback() ?? undefined
-    return createElement('main', null, ...flow.entries.map(item => item.kind === 'node'
+    return createElement(options.nativeLayout ? Fragment : 'main', null, ...flow.entries.map(item => item.kind === 'node'
       ? createElement(Seat, { key: `${item.key}:${item.groupPart ?? ''}`, flow, nodeKey: item.key, groupPart: item.groupPart })
       : createElement(options.groupSelectors ? GroupSelectorSeat : GroupSeat, { key: item.key, flow, groupKey: item.key })))
   }
@@ -433,7 +516,8 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
       ? createElement(SessionPlaybackFlow, { Inner: FlowInner, props: props(), settings, managedNodeKinds,
         readGroup: (_sessionId: string, key: string) => groupSource.getSnapshot().get(key) })
       : createElement(FlowRenderer, props())
-    return options.strict ? createElement(StrictMode, null, flow) : flow
+    const tree = options.strict ? createElement(StrictMode, null, flow) : flow
+    return options.nativeLayout ? createElement('div', { 'data-slot': 'conversation.chat.flow' }, tree) : tree
   }
   return {
     tree, props, preferences, ready, seenNodes, seenFlows, mounts, slot, t, extras, FlowInner, NodeInner, sessions, lookup, nodeReads,
@@ -685,6 +769,173 @@ describe('session playback injected into the official flow and keyed renderers',
     await until(() => row(view.container, following.key) !== null)
     expect(view.container.querySelector('[data-seat="assistant:2"]')).toBe(seat)
     expect(seat.matches(':empty')).toBe(false)
+  })
+
+  it.each(['\n\n', `[source]: https://example.invalid/${'x'.repeat(200)}\n\n`])(
+    'marks the whole response as layout-empty until the shipped Markdown renders content (%j)', async (prefix: string) => {
+      const layout = layoutStyles()
+      expect(liveAssistant([{ kind: 'text', text: ' \n' }])).toBeUndefined()
+      const node = liveAssistant([{ kind: 'text', text: `${prefix}Visible response` }])!
+      expect(node.visibility).toBe('visible')
+      const f = fixture({ officialMarkdown: true, nativeLayout: true })
+      const view = render(f.tree())
+      await act(async () => { f.set([node], [entry(node.key, 'response')]); view.rerender(f.tree()) })
+      const seat = view.container.querySelector('[data-seat]')!
+      await until(() => seat.querySelector('[data-streaming]') !== null && seat.textContent === '')
+      const native = seat.querySelector('[data-streaming]')
+      expect(native).not.toBeNull()
+      expect(seat.textContent).toBe('')
+      const outer = seat.parentElement!
+      expect(layout.collapses(outer)).toBe(true)
+      expect(layout.spaces(outer)).toBe(false)
+      await until(() => seat.textContent === 'Visible response', () => {
+        if (seat.textContent === '') expect(layout.collapses(outer)).toBe(true)
+      })
+      expect(layout.collapses(outer)).toBe(false)
+      expect(seat.querySelector('[data-streaming]')).toBe(native)
+      await act(async () => { f.preferences.set({ ...f.preferences.getSnapshot(), enabled: false }) })
+      expect(layout.collapses(outer)).toBe(false)
+    })
+
+  it.each([false, true].flatMap(thinkAutoExpand => [
+    '<signature>', '<signature>private</signature>', '<signature>private</signature>\n\n',
+  ].map(signature => ({ thinkAutoExpand, signature }))))(
+    'does not admit signature-only reasoning (auto=$thinkAutoExpand, raw=$signature)', async ({ thinkAutoExpand, signature }: { thinkAutoExpand: boolean; signature: string }) => {
+    const node = liveAssistant([{ kind: 'reasoning', text: signature }])!
+    const f = fixture({ officialMarkdown: true, nativeSeats: true, groupSelectors: true,
+      expanded: false, settings: { thinkAutoExpand } })
+    const view = render(f.tree())
+    const entries = [{ kind: 'group', key: 'process:signature' } as Entry]
+    await act(async () => {
+      f.group('process:signature', [{ key: node.key, groupPart: 'reasoning' }])
+      f.set([node], entries)
+      view.rerender(f.tree())
+    })
+    await paint(3)
+    expect(view.container.querySelector('[data-group]')).toBeNull()
+    // A later visible suffix must still wake the original source and group.
+    const visible = liveAssistant([{ kind: 'reasoning', text: `${signature}${signature === '<signature>' ? 'private</signature>' : ''}Visible thought\n` }])!
+    await act(async () => { f.set([visible], entries); view.rerender(f.tree()) })
+    await until(() => view.container.querySelector('[data-group]') !== null)
+    expect(view.container.textContent).toContain('官方:message.think')
+  })
+
+  it.each([false, true])('drains sealed signature-only reasoning before a following reply (auto=%s)', async (thinkAutoExpand: boolean) => {
+    const f = fixture({ officialMarkdown: true, nativeSeats: true, groupSelectors: true, settings: { thinkAutoExpand } })
+    const view = render(f.tree())
+    const metadata = assistant('assistant:1', '', { status: 'running', sealed: [true],
+      blocks: [{ kind: 'reasoning', text: '<signature>private</signature>' }] })
+    const reply = assistant('assistant:2', 'Visible reply', { sealed: [true] })
+    await act(async () => {
+      f.group('process:metadata', [{ key: metadata.key, groupPart: 'reasoning' }])
+      f.set([metadata, reply], [{ kind: 'group', key: 'process:metadata' } as Entry, entry(reply.key, 'response')])
+      view.rerender(f.tree())
+    })
+    await until(() => view.container.textContent === 'Visible reply')
+    expect(view.container.querySelector('[data-group]')).toBeNull()
+    expect(f.playback()!.playback.read(JSON.stringify([metadata.key, 'wire:0'])).pending).toBe(false)
+  })
+
+  it('excludes retained empty seats from first-row and neighbour spacing without touching native content', async () => {
+    const layout = layoutStyles()
+    const f = fixture({ officialMarkdown: true, nativeLayout: true })
+    const view = render(f.tree())
+    const blank = assistant('assistant:1', '[source]: https://example.invalid/reference\n', { sealed: [true] })
+    const following = tool('tool:2')
+    await act(async () => { f.set([blank, following], [entry(blank.key, 'response'), entry(following.key)]); view.rerender(f.tree()) })
+    await until(() => view.container.querySelector('aside') !== null)
+    const empty = view.container.querySelector('[data-chat-node-key="assistant:1"]')!
+    const card = view.container.querySelector('[data-chat-node-key="tool:2"]')!
+    expect(layout.collapses(empty)).toBe(true)
+    expect(layout.spaces(empty)).toBe(false)
+    expect(layout.spaces(card)).toBe(false)
+    expect(layout.clearsInheritedGap(card)).toBe(true)
+    // A real predecessor restores the normal gap. The older-history control
+    // also keeps its own initial gap, without making the empty row count.
+    const flow = empty.parentElement!
+    const preceding = document.createElement('div')
+    preceding.textContent = 'native user input'
+    flow.insertBefore(preceding, empty)
+    expect(layout.spaces(card)).toBe(true)
+    preceding.remove()
+    const older = document.createElement('button')
+    older.textContent = 'older history'
+    flow.before(older)
+    expect(layout.spaces(empty)).toBe(false)
+    expect(layout.spaces(card)).toBe(true)
+    // Normal response and status rows keep their own native gap policies.
+    card.setAttribute('data-chat-group-part', 'response')
+    expect(layout.clearsInheritedGap(card)).toBe(false)
+    card.removeAttribute('data-chat-group-part')
+    card.setAttribute('data-chat-running', '')
+    expect(layout.clearsInheritedGap(card)).toBe(false)
+  })
+
+  it('keeps a native image visible even when the response has no text', async () => {
+    const layout = layoutStyles()
+    const f = fixture({ officialMarkdown: true, nativeLayout: true })
+    f.slot.mockImplementation((name: string) => name === 'conversation.chat.message.images'
+      ? createElement('img', { alt: '', src: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///w==' }) : null)
+    const view = render(f.tree())
+    await act(async () => {
+      f.set([assistant('assistant:1', '', { status: 'running', sealed: [true],
+        blocks: [{ kind: 'image', attachment: {} as never }] })], [entry('assistant:1', 'response')])
+      view.rerender(f.tree())
+    })
+    await until(() => view.container.querySelector('img') !== null)
+    const outer = view.container.querySelector('[data-chat-node-key]')!
+    expect(outer.textContent).toBe('')
+    expect(layout.collapses(outer)).toBe(false)
+  })
+
+  it('preserves native code and a stopped marker after an empty live prefix', async () => {
+    const layout = layoutStyles()
+    const f = fixture({ officialMarkdown: true, nativeLayout: true })
+    const view = render(f.tree())
+    const publish = async (node: SourceNode) => act(async () => {
+      f.set([node], [entry(node.key, 'response')]); view.rerender(f.tree())
+    })
+    await publish(assistant('assistant:1', '\n\n```text\nvalue\n```', { status: 'running', sealed: [true] }))
+    await until(() => view.container.querySelector('pre') !== null)
+    const outer = view.container.querySelector('[data-chat-node-key]')!
+    expect(layout.collapses(outer)).toBe(false)
+    await publish(assistant('assistant:1', '', { status: 'interrupted', blocks: [] }))
+    expect(outer.textContent).toContain('官方:message.stopped')
+    expect(layout.collapses(outer)).toBe(false)
+  })
+
+  it('keeps an empty custom atomic renderer mounted without a layout-bearing wrapper', async () => {
+    const layout = layoutStyles()
+    const f = fixture({ nativeLayout: true, managedKinds: ['context'] })
+    const state = cell(false)
+    let mounts = 0
+    const Inner = () => {
+      useState(() => { mounts++; return true })
+      const visible = useSyncExternalStore(state.subscribe, state.getSnapshot, state.getSnapshot)
+      return visible ? createElement('button', { 'aria-label': 'native action' }, createElement('svg')) : null
+    }
+    const Node = (props: ProbeOwner) => createElement(SessionPlaybackNode, { Inner, owner: props as never })
+    const Flow = (props: ChatFlowSlotProps) => createElement(SessionPlaybackFlow, {
+      Inner: f.FlowInner, props, settings: f.preferences, managedNodeKinds: new Set(['context']),
+    })
+    f.useRuntime(Flow, Node)
+    const view = render(f.tree())
+    await act(async () => { f.set([atomicCard('context:1', 'context')]); view.rerender(f.tree()) })
+    await paint(2)
+    const host = view.container.querySelector(`.${projectionCss.atomicHost}`)!
+    expect(host).not.toBeNull()
+    expect(host.matches(':empty')).toBe(true)
+    expect(layout.hidesHost(host)).toBe(true)
+    const outer = host.closest('[data-chat-node-key]')!
+    expect(layout.collapses(outer)).toBe(true)
+    expect(mounts).toBe(1)
+    await act(async () => { state.set(true) })
+    expect(view.container.querySelector(`.${projectionCss.atomicHost}`)).toBe(host)
+    expect(host.matches(':empty')).toBe(false)
+    expect(layout.hidesHost(host)).toBe(false)
+    expect(layout.collapses(outer)).toBe(false)
+    expect(host.querySelector('button > svg')).not.toBeNull()
+    expect(mounts).toBe(1)
   })
 
   it('keeps an initially empty running assistant slot empty while its first live block waits', async () => {
@@ -1879,8 +2130,10 @@ describe('session playback injected into the official flow and keyed renderers',
   it.each([' ', '\n', 'a'])('removes only rendered-empty official Markdown blocks from layout (single character %j)', async (single: string) => {
     const style = document.createElement('style')
     // Vitest resolves CSS Modules without injecting them into jsdom. Apply the
-    // production selector to the actual shipped AssistantMarkdown DOM here.
+    // inner-block rule here; whole-seat selectors are checked with DOMSelector
+    // above because jsdom's built-in matcher does not support native :has rules.
     style.textContent = readFileSync('src/client/SessionPlaybackAssistant.module.css', 'utf8')
+      .split('/* A null card renderer')[0]!
       .replaceAll('.projectionAnchor', `.${projectionCss.projectionAnchor}`)
     document.head.append(style)
     const f = fixture({ officialMarkdown: true, nativeSeats: true })

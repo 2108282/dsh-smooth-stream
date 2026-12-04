@@ -6,3 +6,73 @@
 .projectionAnchor + div > div:first-child > div:empty {
   display: none;
 }
+
+/* A null card renderer keeps its React instance and follow ref, but no box. */
+.atomicHost:empty {
+  display: none;
+}
+
+/* Match only the native Assistant root/body, or our own empty atomic host.
+   A Markdown wrapper containing an image, code, disclosure or stopped marker
+   is nonempty even when textContent is blank. Keep every keyed instance. */
+:global([data-slot="conversation.chat.node"]):is(
+  :has(> .projectionAnchor + div:last-child > div:only-child):not(:has(> .projectionAnchor + div:last-child > div:only-child > :not(div:empty))),
+  :has(> .atomicHost:only-child:empty)
+),
+:global([data-chat-node-key]):is(
+  :has(> [data-slot="conversation.chat.node"] > .projectionAnchor + div:last-child > div:only-child):not(:has(> [data-slot="conversation.chat.node"] > .projectionAnchor + div:last-child > div:only-child > :not(div:empty))),
+  :has(> [data-slot="conversation.chat.node"] > .atomicHost:only-child:empty)
+),
+/* Include the active flow scope so zero margins outrank native A ~ B spacing. */
+:global([data-slot="conversation.chat.flow"]):has(> .flowScope) > :global([data-chat-node-key]):is(
+  :has(> [data-slot="conversation.chat.node"] > .projectionAnchor + div:last-child > div:only-child):not(:has(> [data-slot="conversation.chat.node"] > .projectionAnchor + div:last-child > div:only-child > :not(div:empty))),
+  :has(> [data-slot="conversation.chat.node"] > .atomicHost:only-child:empty)
+) {
+  height: 0;
+  min-height: 0;
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+/* The native spacing filter recognizes :empty slots, not retained empty
+   renderers. Reapply that filter in this active flow only, also excluding
+   our two retained-empty shapes. Native gap variables still own 4/12/16px
+   presentation policy. The hidden template adds no layout participant. */
+:global([data-slot="conversation.chat.flow"]):has(> .flowScope)
+  > :not([hidden]):not([data-text-interaction-surface]):not(:empty):not(:has(> [data-slot="conversation.chat.node"]:empty)):not(:is(
+    :has(> [data-slot="conversation.chat.node"] > .projectionAnchor + div:last-child > div:only-child):not(:has(> [data-slot="conversation.chat.node"] > .projectionAnchor + div:last-child > div:only-child > :not(div:empty))),
+    :has(> [data-slot="conversation.chat.node"] > .atomicHost:only-child:empty)
+  )) {
+  margin-top: 0;
+}
+
+:global([data-slot="conversation.chat.flow"]):has(> .flowScope)
+  > :not([hidden]):not([data-text-interaction-surface]):not(:empty):not(:has(> [data-slot="conversation.chat.node"]:empty)):not(:is(
+    :has(> [data-slot="conversation.chat.node"] > .projectionAnchor + div:last-child > div:only-child):not(:has(> [data-slot="conversation.chat.node"] > .projectionAnchor + div:last-child > div:only-child > :not(div:empty))),
+    :has(> [data-slot="conversation.chat.node"] > .atomicHost:only-child:empty)
+  ))
+  ~ :not([hidden]):not([data-text-interaction-surface]):not(:empty):not(:has(> [data-slot="conversation.chat.node"]:empty)):not(:is(
+    :has(> [data-slot="conversation.chat.node"] > .projectionAnchor + div:last-child > div:only-child):not(:has(> [data-slot="conversation.chat.node"] > .projectionAnchor + div:last-child > div:only-child > :not(div:empty))),
+    :has(> [data-slot="conversation.chat.node"] > .atomicHost:only-child:empty)
+  )),
+/* Preserve the native first-row gap after the older-history control. */
+:global([data-slot="conversation.chat.flow"]):not(:first-child):has(> .flowScope)
+  > :not([hidden]):not([data-text-interaction-surface]):not(:empty):not(:has(> [data-slot="conversation.chat.node"]:empty)):not(:is(
+    :has(> [data-slot="conversation.chat.node"] > .projectionAnchor + div:last-child > div:only-child):not(:has(> [data-slot="conversation.chat.node"] > .projectionAnchor + div:last-child > div:only-child > :not(div:empty))),
+    :has(> [data-slot="conversation.chat.node"] > .atomicHost:only-child:empty)
+  )) {
+  margin-top: var(--dsh-chat-flow-gap, 4px);
+}
+
+/* Treat retained empty neighbours like native hidden seats. Otherwise the
+   native response/process adjacency rules can still assign a phantom 12px
+   gap to the following row, even though its empty predecessor is collapsed.
+   Preserve the following row's own response/question/process/status policy. */
+:global([data-slot="conversation.chat.flow"]):has(> .flowScope)
+  > [data-chat-group-part="response"]:has(> [data-slot="conversation.chat.node"] > .projectionAnchor + div:last-child > div:only-child):not(:has(> [data-slot="conversation.chat.node"] > .projectionAnchor + div:last-child > div:only-child > :not(div:empty)))
+  + :not([hidden]):not([data-chat-group-part="response"]):not([data-chat-flow-kind="question-reply"]):not([data-chat-flow-kind="turn-process"]):not([data-chat-running]):not([data-submission-echo]):not([data-pending-steering]):not(:has(> [data-slot="conversation.chat.node"] > [data-chat-steering-batch])),
+:global([data-slot="conversation.chat.flow"]):has(> .flowScope)
+  > :is([data-chat-flow-kind="command"], [data-chat-flow-kind="context"], [data-chat-flow-kind="model-retry"]):has(> [data-slot="conversation.chat.node"] > .atomicHost:only-child:empty)
+  + [data-chat-flow-kind="user"] {
+  --dsh-chat-flow-gap: initial;
+}

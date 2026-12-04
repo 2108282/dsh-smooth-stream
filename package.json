@@ -1,6 +1,6 @@
 {
   "name": "dsh-smooth-stream",
-  "version": "0.11.0-rebuild.23",
+  "version": "0.11.0-rebuild.24",
   "description": "Fluid streaming rendering and silky scrolling for DeepSeek Harness replies, including Markdown, code blocks, tables, and tool results.",
   "license": "MIT",
   "type": "module",
@@ -81,6 +81,7 @@
     "docs/changes-0.11.0-rebuild.19.md",
     "docs/changes-0.11.0-rebuild.22.md",
     "docs/changes-0.11.0-rebuild.23.md",
+    "docs/changes-0.11.0-rebuild.24.md",
     "LICENSE"
   ],
   "dsh": {
@@ -156,6 +157,7 @@
     }
   },
   "devDependencies": {
+    "@asamuzakjp/dom-selector": "^10.0.8",
     "@deepseek-ai/cordis": "4.2.0-alpha.2",
     "@deepseek-ai/dsh-client-connection": "0.2.3-alpha.3",
     "@deepseek-ai/dsh-api-session-controller": "0.2.3-alpha.3",

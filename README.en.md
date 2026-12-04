@@ -1,6 +1,6 @@
 # dsh-smooth-stream
 
-> **Test branch candidate 0.11.0-rebuild.23**: Empty running replies no longer mount a native shell ahead of admission, and model retry rows now join the session playback queue while retaining native countdowns, status updates, and disclosure interactions. See the [rebuild.23 notes](docs/changes-0.11.0-rebuild.23.md). This version does not implement WebView foreground subscription recovery; real WebView layout verification remains pending.
+> **Test branch candidate 0.11.0-rebuild.24**: Builds on rebuild.23's empty-reply admission and queued model retries, removing spacing from empty Markdown shells and custom cards and preventing signature-only reasoning from revealing its group early. See the [rebuild.24 notes](docs/changes-0.11.0-rebuild.24.md). This version does not implement WebView foreground subscription recovery; real WebView layout verification remains pending.
 
 > **Transform jumpy AI outputs into a calm, teleprompter-smooth reading experience.**  
 > Physics-based stream rendering and zero-reflow viewport tracking for the DeepSeek Harness (`dsh`) Web UI.

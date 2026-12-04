@@ -1,6 +1,6 @@
 # dsh-smooth-stream
 
-> **test 分支候选版 0.11.0-rebuild.23**：修复空的运行中回复提前挂载原生容器，并将模型重试提示纳入会话播放队列；保留原生重试倒计时、状态与详情交互。详见 [rebuild.23 说明](docs/changes-0.11.0-rebuild.23.md)。本版不包含 WebView 前台订阅恢复方案，尚未完成真实 WebView 布局验证。
+> **test 分支候选版 0.11.0-rebuild.24**：在 rebuild.23 的空回复准入和模型重试排队修复基础上，消除空 Markdown 外壳与空自定义卡片的占位间距，阻止只有签名元数据的思考提前显示分组。详见 [rebuild.24 说明](docs/changes-0.11.0-rebuild.24.md)。本版不包含 WebView 前台订阅恢复方案，尚未完成真实 WebView 布局验证。
 
 > **让 AI 的长篇生成如提词器般温润流淌。**  
 > 为 DeepSeek Harness（`dsh`）打造的二阶弹簧物理流式渲染与零重排跟随引擎。
