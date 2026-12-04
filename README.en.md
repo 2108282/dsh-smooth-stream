@@ -1,6 +1,6 @@
 # dsh-smooth-stream
 
-> **Test branch candidate 0.11.0-rebuild.24**: Builds on rebuild.23's empty-reply admission and queued model retries, removing spacing from empty Markdown shells and custom cards and preventing signature-only reasoning from revealing its group early. See the [rebuild.24 notes](docs/changes-0.11.0-rebuild.24.md). This version does not implement WebView foreground subscription recovery; real WebView layout verification remains pending.
+> **Test branch candidate 0.11.0-rebuild.25**: Builds on the empty-shell fixes and adds a Frame time limit control to diagnostics (16–1000 ms, default 120 ms), with live editing and persistence for reveal budgets after stalls or background pauses. See the [rebuild.25 notes](docs/changes-0.11.0-rebuild.25.md). This version does not implement WebView foreground subscription recovery; real WebView layout verification remains pending.
 
 > **Transform jumpy AI outputs into a calm, teleprompter-smooth reading experience.**  
 > Physics-based stream rendering and zero-reflow viewport tracking for the DeepSeek Harness (`dsh`) Web UI.

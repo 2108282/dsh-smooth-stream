@@ -186,7 +186,7 @@ function cardProps(face: SmoothStreamCardFace): SmoothStreamCardProps {
 
 describe('smooth-stream settings card', () => {
   it('saves the physical tuning switch with HUD off, retains tuning, and supports discard', async () => {
-    const tuning = { ...DEFAULT_STREAM_DEBUG_TUNING, cadenceClamp: 5 }
+    const tuning = { ...DEFAULT_STREAM_DEBUG_TUNING, cadenceClamp: 5, maxFrameDeltaMs: 500 }
     const { ctx, slots, call } = await bench({ debugView: {
       debugEnabled: false, debugTuningEnabled: false, tuning,
     } })
@@ -218,7 +218,8 @@ describe('smooth-stream settings card', () => {
   })
 
   it('normalizes a legacy debug response without re-coupling later HUD edits', async () => {
-    const legacy = { debugEnabled: true, tuning: { ...DEFAULT_STREAM_DEBUG_TUNING, cadenceClamp: 5 } }
+    const { maxFrameDeltaMs: _limit, ...legacyTuning } = DEFAULT_STREAM_DEBUG_TUNING
+    const legacy = { debugEnabled: true, tuning: { ...legacyTuning, cadenceClamp: 5 } }
     const { ctx, slots } = await bench({ debugView: legacy as StreamDebugSettingsView })
     declareCardSlot(slots)
     await ctx.plugin({ inject: [...inject], apply }).await()
@@ -227,6 +228,7 @@ describe('smooth-stream settings card', () => {
     expect(face.hooks.smoothStreamCard.getSnapshot().debugTuningEnabled).toBe(true)
     face.edit({ debugEnabled: false })
     expect(debugRuntime.activeTuning().cadenceClamp).toBe(5)
+    expect(debugRuntime.activeTuning().maxFrameDeltaMs).toBe(120)
   })
 
   it('ignores a retired fade field in legacy responses and omits its control', async () => {

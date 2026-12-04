@@ -516,6 +516,8 @@ export class SessionPlayback {
     if (configuration.tuning) {
       for (const key of Object.keys(DEFAULT_STREAM_DEBUG_TUNING) as (keyof StreamDebugTuning)[]) {
         const value = configuration.tuning[key]
+        if (key === 'maxFrameDeltaMs' && value !== undefined
+          && (!Number.isInteger(value) || value < 16 || value > 1000)) continue
         const permitsZero = key === 'queuePressure' || key === 'runwayPx' || key === 'reserveResponseMs'
         if (value !== undefined && Number.isFinite(value) && (permitsZero ? value >= 0 : value > 0)
           && this.tuning[key] !== value) {
@@ -866,7 +868,7 @@ export class SessionPlayback {
       this.tuning.maxRevealCps,
       this.charsPerSecond * this.tuning.revealScale * this.revealScale * pressure,
     )
-    const accumulated = Math.min(this.maxLagChars, this.wholeChars + Math.min(elapsed, 120) * cps / 1000)
+    const accumulated = Math.min(this.maxLagChars, this.wholeChars + Math.min(elapsed, this.tuning.maxFrameDeltaMs) * cps / 1000)
     let budget = Math.min(Math.max(1, Math.floor(this.tuning.cadenceClamp)), Math.floor(accumulated))
     // Clamp whole-character debt away, preserving only sub-character cadence.
     this.wholeChars = accumulated % 1

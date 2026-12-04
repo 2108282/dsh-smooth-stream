@@ -128,6 +128,7 @@ describe('smooth-stream host settings', () => {
       queuePressure: 1.2,
       maxRevealCps: 330,
       cadenceClamp: 16,
+      maxFrameDeltaMs: 120,
       springStiffness: 90,
       springDamping: 50,
       springMass: 1.2,
@@ -157,6 +158,43 @@ describe('smooth-stream host settings', () => {
     expect(await host.registration.handler(STREAM_SETTINGS_RPC.debugRead, {}, signal(), peer))
       .toMatchObject({ ok: true, value: { debugTuningEnabled: false, tuning } })
     await host.fiber.dispose()
+  })
+
+  it('persists frame time limits, rejects invalid values on both write routes, and accepts legacy tuning', async () => {
+    const host = await mountHost(profileBaseUrl(`link:${process.cwd()}`))
+    const home = process.env.DSH_HOME as string
+    const call = (endpoint: string, payload: unknown) => host.registration.handler(endpoint, payload, signal(), peer)
+    for (const maxFrameDeltaMs of [16, 1000, 500]) {
+      expect(await call(STREAM_SETTINGS_RPC.debugWrite, {
+        tuning: { ...DEFAULT_STREAM_SETTINGS.debugTuning, maxFrameDeltaMs },
+      })).toMatchObject({ ok: true, value: { tuning: { maxFrameDeltaMs } } })
+    }
+    const persisted = readFileSync(host.settingsFile, 'utf8')
+    for (const maxFrameDeltaMs of [0, 15, 1001, 120.5, '120', null, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const tuning = { ...DEFAULT_STREAM_SETTINGS.debugTuning, maxFrameDeltaMs }
+      for (const [endpoint, payload] of [
+        [STREAM_SETTINGS_RPC.debugWrite, { tuning }],
+        [STREAM_SETTINGS_RPC.write, { debugTuning: tuning }],
+      ] as const) {
+        expect(await call(endpoint, payload)).toMatchObject({ ok: false, error: { code: 'settings-rejected' } })
+        expect(readFileSync(host.settingsFile, 'utf8')).toBe(persisted)
+      }
+    }
+    const { maxFrameDeltaMs: _limit, ...legacy } = DEFAULT_STREAM_SETTINGS.debugTuning
+    expect(await call(STREAM_SETTINGS_RPC.debugWrite, { tuning: legacy }))
+      .toMatchObject({ ok: true, value: { tuning: { maxFrameDeltaMs: 500 } } })
+    await host.fiber.dispose()
+    const reloaded = await mountHost(profileBaseUrl(`link:${process.cwd()}`), home)
+    expect(await reloaded.registration.handler(STREAM_SETTINGS_RPC.debugRead, {}, signal(), peer))
+      .toMatchObject({ ok: true, value: { tuning: { maxFrameDeltaMs: 500 } } })
+    await reloaded.fiber.dispose()
+    const saved = JSON.parse(readFileSync(host.settingsFile, 'utf8'))
+    delete saved.debugTuning.maxFrameDeltaMs
+    writeFileSync(host.settingsFile, JSON.stringify(saved), 'utf8')
+    const oldFile = await mountHost(profileBaseUrl(`link:${process.cwd()}`), home)
+    expect(await oldFile.registration.handler(STREAM_SETTINGS_RPC.debugRead, {}, signal(), peer))
+      .toMatchObject({ ok: true, value: { tuning: { maxFrameDeltaMs: 120 } } })
+    await oldFile.fiber.dispose()
   })
 
   it.each([false, true])('preserves legacy effective tuning when debugEnabled=%s', async (debugEnabled: boolean) => {

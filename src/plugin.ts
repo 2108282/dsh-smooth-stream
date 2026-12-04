@@ -72,6 +72,7 @@ export const StreamSettingsSchema: Schema<StreamSettings> = Schema.object({
     queuePressure: Schema.number().min(0).max(2).default(DEFAULT_STREAM_SETTINGS.debugTuning.queuePressure),
     maxRevealCps: Schema.number().min(120).max(1000).default(DEFAULT_STREAM_SETTINGS.debugTuning.maxRevealCps),
     cadenceClamp: Schema.number().step(1).min(1).max(24).default(DEFAULT_STREAM_SETTINGS.debugTuning.cadenceClamp ?? 4),
+    maxFrameDeltaMs: Schema.number().step(1).min(16).max(1000).default(DEFAULT_STREAM_SETTINGS.debugTuning.maxFrameDeltaMs),
     springStiffness: Schema.number().min(40).max(320).default(DEFAULT_STREAM_SETTINGS.debugTuning.springStiffness),
     springDamping: Schema.number().min(8).max(80).default(DEFAULT_STREAM_SETTINGS.debugTuning.springDamping),
     springMass: Schema.number().min(0.5).max(3).default(DEFAULT_STREAM_SETTINGS.debugTuning.springMass),
@@ -179,6 +180,8 @@ export function apply(ctx: Context, config: Config): void {
           && tuning.maxRevealCps >= 120 && tuning.maxRevealCps <= 1000
           && (tuning.cadenceClamp === undefined || (typeof tuning.cadenceClamp === 'number'
             && Number.isInteger(tuning.cadenceClamp) && tuning.cadenceClamp >= 1 && tuning.cadenceClamp <= 24))
+          && (tuning.maxFrameDeltaMs === undefined || (typeof tuning.maxFrameDeltaMs === 'number'
+            && Number.isInteger(tuning.maxFrameDeltaMs) && tuning.maxFrameDeltaMs >= 16 && tuning.maxFrameDeltaMs <= 1000))
           && typeof tuning.springStiffness === 'number'
           && tuning.springStiffness >= 40 && tuning.springStiffness <= 320
           && typeof tuning.springDamping === 'number'

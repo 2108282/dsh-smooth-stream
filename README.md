@@ -1,6 +1,6 @@
 # dsh-smooth-stream
 
-> **test 分支候选版 0.11.0-rebuild.24**：在 rebuild.23 的空回复准入和模型重试排队修复基础上，消除空 Markdown 外壳与空自定义卡片的占位间距，阻止只有签名元数据的思考提前显示分组。详见 [rebuild.24 说明](docs/changes-0.11.0-rebuild.24.md)。本版不包含 WebView 前台订阅恢复方案，尚未完成真实 WebView 布局验证。
+> **test 分支候选版 0.11.0-rebuild.25**：在现有空外壳修复基础上，调试面板新增“单帧时间上限”（16–1000ms，默认120ms），可实时调整并保存卡顿或后台恢复后的吐字时间预算。详见 [rebuild.25 说明](docs/changes-0.11.0-rebuild.25.md)。本版不包含 WebView 前台订阅恢复方案，尚未完成真实 WebView 布局验证。
 
 > **让 AI 的长篇生成如提词器般温润流淌。**  
 > 为 DeepSeek Harness（`dsh`）打造的二阶弹簧物理流式渲染与零重排跟随引擎。

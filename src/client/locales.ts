@@ -71,6 +71,7 @@ export type SmoothStreamLocaleKey =
   | 'debugFollowState' | 'debugFollowing' | 'debugReleased'
   | 'debugLag' | 'debugVelocity' | 'debugReserve' | 'debugCapacity' | 'debugAppliedScale'
   | 'debugRevealMultiplier' | 'debugQueuePressure' | 'debugMaxReveal' | 'debugCadenceClamp'
+  | 'debugMaxFrameDelta' | 'debugTipMaxFrameDelta'
   | 'debugSpringStiffness' | 'debugSpringDamping' | 'debugSpringMass'
   | 'debugRunway' | 'debugReserveResponse' | 'debugBackpressureMin'
   | 'debugTipRevealMultiplier' | 'debugTipQueuePressure' | 'debugTipMaxReveal' | 'debugTipCadenceClamp'
@@ -148,6 +149,7 @@ export const en: Record<SmoothStreamLocaleKey, string> = {
   debugQueuePressure: 'Queue pressure',
   debugMaxReveal: 'Maximum reveal',
   debugCadenceClamp: 'Cadence clamp',
+  debugMaxFrameDelta: 'Frame time limit',
   debugSpringStiffness: 'Spring stiffness',
   debugSpringDamping: 'Spring damping',
   debugSpringMass: 'Spring mass',
@@ -158,6 +160,7 @@ export const en: Record<SmoothStreamLocaleKey, string> = {
   debugTipQueuePressure: 'Backlog acceleration strength. Higher catches up to a growing queue more aggressively; lower keeps speed steadier but may leave backlog.',
   debugTipMaxReveal: 'Hard cap for reveal speed in characters per second. Higher allows faster catch-up; lower limits bursts and keeps motion calmer.',
   debugTipCadenceClamp: 'Micro-step character limit per rendering frame (1~16). Prevents burst jumps during frame drops and maintains silky fluid pacing.',
+  debugTipMaxFrameDelta: 'Maximum elapsed time credited to one session playback frame (16–1000 ms; default 120). Applies after foreground stalls or background pauses. Lower limits catch-up; higher permits more catch-up, still bounded by Cadence clamp. This is not a frame interval and does not make background rendering run.',
   debugTipSpringStiffness: 'Scroll spring strength. Higher closes visual lag faster but can feel sharp; lower feels softer but follows more slowly.',
   debugTipSpringDamping: 'Scroll energy damping. Higher suppresses overshoot and jitter but feels heavier; lower feels livelier but may oscillate.',
   debugTipSpringMass: 'Scroll inertia. Higher makes movement slower and heavier; lower makes it react faster but can feel abrupt.',
@@ -251,6 +254,7 @@ export const zh: Record<SmoothStreamLocaleKey, string> = {
   debugQueuePressure: '队列压力',
   debugMaxReveal: '最大揭示速度',
   debugCadenceClamp: '单帧微步长上限',
+  debugMaxFrameDelta: '单帧时间上限',
   debugSpringStiffness: '弹簧刚度',
   debugSpringDamping: '弹簧阻尼',
   debugSpringMass: '弹簧质量',
@@ -261,6 +265,7 @@ export const zh: Record<SmoothStreamLocaleKey, string> = {
   debugTipQueuePressure: '积压对加速的影响强度。调大能更积极追赶增长中的队列；调小速度更稳定，但积压可能持续。',
   debugTipMaxReveal: '每秒揭示字符数上限。调大允许更快追赶；调小限制突发速度，让动作更平稳。',
   debugTipCadenceClamp: '单帧渲染最多吐出的字符数上限（Cadence Clamp，1~16 字/帧）。调小能杜绝手机掉帧时的大块蹦字感，保持极度细腻的流水感；调大在快节奏下吐字更激进。',
+  debugTipMaxFrameDelta: '会话播放每帧计算吐字预算时，最多计入的经过时间（16–1000ms，默认120ms）。影响前台卡顿或后台恢复后的补发：调小更保守，调大允许追赶更多，仍受“单帧微步长上限”限制。它不是刷新间隔，也不能让后台强制播放。',
   debugTipSpringStiffness: '滚动弹簧刚度。调大更快收拢视觉滞后，但感觉更硬；调小更柔和，但跟随更慢。',
   debugTipSpringDamping: '滚动能量阻尼。调大能抑制过冲和抖动，但感觉更沉；调小更灵活，但可能回弹。',
   debugTipSpringMass: '滚动惯性。调大移动更慢更沉；调小反应更快，但可能显得突兀。',

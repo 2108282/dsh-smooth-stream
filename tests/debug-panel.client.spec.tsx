@@ -145,6 +145,21 @@ describe('render diagnostics panel', () => {
     })
   })
 
+  it('publishes a frame-limit-only update and restores 120ms when tuning is disabled', () => {
+    const input = { available: true, enabled: false, tuningEnabled: true,
+      writable: true, dirty: false, status: 'ready' as const }
+    debugRuntime.syncSettings({ ...input, tuning: DEFAULT_STREAM_DEBUG_TUNING })
+    const listener = vi.fn()
+    const unsubscribe = debugRuntime.store.subscribe(listener)
+    debugRuntime.syncSettings({ ...input, tuning: { ...DEFAULT_STREAM_DEBUG_TUNING, maxFrameDeltaMs: 500 } })
+    expect(listener).toHaveBeenCalledOnce()
+    expect(debugRuntime.activeTuning().maxFrameDeltaMs).toBe(500)
+    debugRuntime.edit({ debugTuningEnabled: false })
+    expect(debugRuntime.activeTuning().maxFrameDeltaMs).toBe(120)
+    expect(debugRuntime.tuning().maxFrameDeltaMs).toBe(500)
+    unsubscribe()
+  })
+
   it('captures bounded diagnostics only when explicitly started and exports raw frame gaps', () => {
     vi.spyOn(performance, 'now').mockReturnValue(1000)
     debugRuntime.syncSettings({ enabled: true, writable: true, dirty: false, status: 'ready' })
@@ -195,6 +210,28 @@ describe('render diagnostics panel', () => {
     expect(face.reset).toHaveBeenCalledOnce()
     expect(face.discard).toHaveBeenCalledOnce()
     expect(face.save).toHaveBeenCalledOnce()
+  })
+
+  it('edits the frame time limit through both controls and explains the character cap', () => {
+    const { face, setState } = setup()
+    const number = screen.getByRole('spinbutton', { name: en.debugMaxFrameDelta }) as HTMLInputElement
+    const slider = screen.getByRole('slider', { name: en.debugMaxFrameDelta })
+    expect(number.value).toBe('120')
+    expect(number.min).toBe('16')
+    expect(number.max).toBe('1000')
+    fireEvent.change(number, { target: { value: '500' } })
+    expect(face.edit).toHaveBeenLastCalledWith({ debugTuning: { ...DEFAULT_STREAM_DEBUG_TUNING, maxFrameDeltaMs: 500 } })
+    fireEvent.change(slider, { target: { value: '60' } })
+    expect(face.edit).toHaveBeenLastCalledWith({ debugTuning: { ...DEFAULT_STREAM_DEBUG_TUNING, maxFrameDeltaMs: 60 } })
+    fireEvent.change(number, { target: { value: '120.5' } })
+    expect(face.edit).toHaveBeenLastCalledWith({ debugTuning: { ...DEFAULT_STREAM_DEBUG_TUNING, maxFrameDeltaMs: 121 } })
+    fireEvent.change(number, { target: { value: '2000' } })
+    expect(face.edit).toHaveBeenLastCalledWith({ debugTuning: { ...DEFAULT_STREAM_DEBUG_TUNING, maxFrameDeltaMs: 1000 } })
+    fireEvent.change(number, { target: { value: '0' } })
+    expect(face.edit).toHaveBeenLastCalledWith({ debugTuning: { ...DEFAULT_STREAM_DEBUG_TUNING, maxFrameDeltaMs: 16 } })
+    expect(screen.getByRole('button', { name: en.debugMaxFrameDelta }).getAttribute('title')).toContain('Cadence clamp')
+    setState({ writable: false })
+    expect(number.disabled).toBe(true)
   })
 
   it('explains each tuning control and disables diagnostics when the panel is closed', () => {

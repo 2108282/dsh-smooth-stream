@@ -933,6 +933,58 @@ describe('SessionPlayback', () => {
     expect(playback.read('body').text).toHaveLength(9)
   })
 
+  it.each([16, 60, 120, 500, 1000])('credits at most %ims after a long frame without retaining time debt', async (maxFrameDeltaMs: number) => {
+    const playback = createPlayback(100)
+    playback.configure({ tuning: { maxFrameDeltaMs, cadenceClamp: 1000, revealScale: 1 } })
+    playback.upsert('owner', [segment('body', [1], 'x'.repeat(1000), false)], true)
+    await settle()
+    paint(30_000)
+    await settle()
+    expect(playback.read('body').text).toHaveLength(Math.floor(maxFrameDeltaMs / 10))
+    paint(10)
+    await settle()
+    expect(playback.read('body').text).toHaveLength(Math.floor(maxFrameDeltaMs / 10) + 1)
+  })
+
+  it('changes the time limit live, preserves normal frames, and still obeys the character cap', async () => {
+    const playback = createPlayback(100)
+    playback.configure({ tuning: { revealScale: 1 } })
+    playback.upsert('owner', [segment('body', [1], 'x'.repeat(1000), false)], true)
+    await settle()
+    paint(1000)
+    await settle()
+    expect(playback.read('body').text).toHaveLength(12)
+    playback.configure({ tuning: { maxFrameDeltaMs: 500 } })
+    await settle()
+    expect(playback.read('body').text).toHaveLength(12)
+    paint(10)
+    await settle()
+    expect(playback.read('body').text).toHaveLength(13)
+    paint(1000)
+    await settle()
+    expect(playback.read('body').text).toHaveLength(63)
+    playback.configure({ tuning: { cadenceClamp: 4 } })
+    await settle()
+    paint(1000)
+    await settle()
+    expect(playback.read('body').text).toHaveLength(67)
+  })
+
+  it('ignores invalid frame time limits without losing the previous value', async () => {
+    const playback = createPlayback(100)
+    playback.configure({ tuning: { revealScale: 1, maxFrameDeltaMs: 200 } })
+    playback.upsert('owner', [segment('body', [1], 'x'.repeat(1000), false)], true)
+    await settle()
+    for (const maxFrameDeltaMs of [0, -1, 15, 1001, 120.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const before = playback.read('body').text.length
+      playback.configure({ tuning: { maxFrameDeltaMs } })
+      await settle()
+      paint(1000)
+      await settle()
+      expect(playback.read('body').text).toHaveLength(before + 20)
+    }
+  })
+
   it('applies shared reveal scale per frame without publishing or resetting progress', async () => {
     const fullSpeed = createPlayback(100)
     const reducedSpeed = createPlayback(100)

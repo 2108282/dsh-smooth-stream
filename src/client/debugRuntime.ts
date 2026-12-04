@@ -234,6 +234,7 @@ function sameTuning(left: StreamDebugTuning, right: StreamDebugTuning): boolean 
     && left.queuePressure === right.queuePressure
     && left.maxRevealCps === right.maxRevealCps
     && left.cadenceClamp === right.cadenceClamp
+    && left.maxFrameDeltaMs === right.maxFrameDeltaMs
     && left.springStiffness === right.springStiffness
     && left.springDamping === right.springDamping
     && left.springMass === right.springMass

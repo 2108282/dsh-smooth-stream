@@ -38,6 +38,7 @@ const REVEAL_CONTROLS: readonly TuningControl[] = [
   { key: 'queuePressure', label: 'debugQueuePressure', tip: 'debugTipQueuePressure', min: 0, max: 2, step: 0.05, unit: 'x' },
   { key: 'maxRevealCps', label: 'debugMaxReveal', tip: 'debugTipMaxReveal', min: 120, max: 1000, step: 10, unit: 'cps' },
   { key: 'cadenceClamp', label: 'debugCadenceClamp', tip: 'debugTipCadenceClamp', min: 1, max: 16, step: 1, unit: '字/帧' },
+  { key: 'maxFrameDeltaMs', label: 'debugMaxFrameDelta', tip: 'debugTipMaxFrameDelta', min: 16, max: 1000, step: 1, unit: 'ms' },
 ]
 
 const FOLLOW_CONTROLS: readonly TuningControl[] = [
@@ -80,7 +81,8 @@ function TuningField({
   const labelId = `smooth-stream-debug-${control.key}`
   const update = (next: number) => {
     if (!Number.isFinite(next)) return
-    const clamped = Math.min(control.max, Math.max(control.min, next))
+    const normalized = control.key === 'maxFrameDeltaMs' ? Math.round(next) : next
+    const clamped = Math.min(control.max, Math.max(control.min, normalized))
     edit({ debugTuning: { ...state.tuning, [control.key]: clamped } })
   }
   return (

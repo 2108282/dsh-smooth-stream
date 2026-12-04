@@ -20,6 +20,8 @@ export interface StreamDebugTuning {
   maxRevealCps: number
   /** Micro-step limit per frame to prevent bursting, in characters per frame. */
   cadenceClamp: number
+  /** Maximum frame interval credited to session text reveal, in ms. */
+  maxFrameDeltaMs: number
   /** Spring stiffness used by the conversation follower. */
   springStiffness: number
   /** Spring damping used by the conversation follower. */
@@ -40,6 +42,7 @@ export const DEFAULT_STREAM_DEBUG_TUNING: StreamDebugTuning = {
   queuePressure: 1.2,
   maxRevealCps: 330,
   cadenceClamp: 16,
+  maxFrameDeltaMs: 120,
   springStiffness: 90,
   springDamping: 50,
   springMass: 1.2,
@@ -54,6 +57,7 @@ export const DEFAULT_STREAM_PRODUCTION_TUNING: StreamDebugTuning = {
   queuePressure: 0.85,
   maxRevealCps: 600,
   cadenceClamp: 4,
+  maxFrameDeltaMs: 120,
   springStiffness: 130,
   springDamping: 24,
   springMass: 1,

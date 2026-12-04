@@ -62,6 +62,8 @@ function debugSettingsView(value: unknown): StreamDebugSettingsView {
     || typeof tuning.queuePressure !== 'number'
     || typeof tuning.maxRevealCps !== 'number'
     || (tuning.cadenceClamp !== undefined && typeof tuning.cadenceClamp !== 'number')
+    || (tuning.maxFrameDeltaMs !== undefined && (typeof tuning.maxFrameDeltaMs !== 'number'
+      || !Number.isInteger(tuning.maxFrameDeltaMs) || tuning.maxFrameDeltaMs < 16 || tuning.maxFrameDeltaMs > 1000))
     || typeof tuning.springStiffness !== 'number'
     || typeof tuning.springDamping !== 'number'
     || typeof tuning.springMass !== 'number'
@@ -77,6 +79,7 @@ function debugSettingsView(value: unknown): StreamDebugSettingsView {
     tuning: {
       ...(tuning as unknown as StreamDebugTuning),
       cadenceClamp: tuning.cadenceClamp ?? DEFAULT_STREAM_DEBUG_TUNING.cadenceClamp,
+      maxFrameDeltaMs: tuning.maxFrameDeltaMs ?? DEFAULT_STREAM_DEBUG_TUNING.maxFrameDeltaMs,
     },
   }
 }
