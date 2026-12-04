@@ -68,6 +68,10 @@ function terminalReason(node: SourceNode | undefined): string | undefined {
   const location = node?.location
   return location?.kind === 'turn' || location?.kind === 'step' ? location.turn.end?.data.reason.kind : undefined
 }
+/** Tail layout uses end.seq + a synthetic offset; provenance uses the real event. */
+function sourceEventSeq(node: SourceNode): number {
+  return node.kind === 'turn-tail' ? node.data.seq : node.anchorSeq
+}
 function sameAtomicSource(left: SourceNode | undefined, right: SourceNode | undefined): boolean {
   if (left === right) return true
   if (left === undefined || right === undefined || left.kind === 'assistant-step' || right.kind === 'assistant-step') return false
@@ -91,7 +95,7 @@ function playbackAdmission(scope: PlaybackScope, node: SourceNode | undefined, g
     || reason === 'error' || reason === 'aborted' || reason === 'interrupted'
   if (node.kind !== 'assistant-step') {
     const id = segmentId(node.key, -1)
-    return { ids: [id], liveIds: !interrupted && scope.baseline.isLiveSeq(node.anchorSeq) ? [id] : [] }
+    return { ids: [id], liveIds: !interrupted && scope.baseline.isLiveSeq(sourceEventSeq(node)) ? [id] : [] }
   }
 
   const identities = scope.blocks(node)
@@ -119,7 +123,7 @@ function hasLiveSource(scope: PlaybackScope, value: ChatConversationViewNode | u
   if (node === undefined) return false
   return node.kind === 'assistant-step'
     ? scope.baseline.isLiveStep(node.data.turn, node.data.step)
-    : scope.baseline.isLiveSeq(node.anchorSeq)
+    : scope.baseline.isLiveSeq(sourceEventSeq(node))
 }
 
 /** One playback clock belongs to the injected Flow, never to a node renderer. */
@@ -446,7 +450,7 @@ function RegisteredPlaybackNodeSource({ scope, nodeKey, groupPart, order, groupK
   const segments = useMemo<readonly SourceSegment[]>(() => {
     if (node === undefined || !managedKinds.has(node.kind)) return []
     if (node.kind !== 'assistant-step') {
-      const live = scope.baseline.isLiveSeq(node.anchorSeq)
+      const live = scope.baseline.isLiveSeq(sourceEventSeq(node))
       return [{ id: segmentId(nodeKey, -1), order: [node.anchorSeq, ...order, 0],
         text: '', sealed: true, hidden, live, ...(live ? {} : { baselineChars: 0 }),
         awaitPresentation: live }]
@@ -735,16 +739,25 @@ export function SessionPlaybackNode({ Inner, owner }: { Inner: ComponentType<any
     return createElement(SessionPlaybackAssistant, { Inner: Inner as ComponentType<AssistantProps>,
       owner: owner as unknown as AssistantProps, scope: context.scope, ownerKey, liveIds: admission.liveIds })
   }
+  if (node.kind === 'turn-tail') {
+    const admission = playbackAdmission(context.scope, node, owner.groupPart)
+    // Once attached, keep the same native footer through settings changes.
+    attached.current ||= context.active && admission.liveIds.length > 0
+    return attached.current
+      ? createElement(SessionPlaybackLiveNode, { Inner, owner, scope: context.scope, admission, retainNative: true })
+      : createElement(Inner, owner)
+  }
   if (!context.active) return createElement(Inner, owner)
   const admission = playbackAdmission(context.scope, node, owner.groupPart)
   if (admission.liveIds.length === 0) return createElement(Inner, owner)
   return createElement(SessionPlaybackLiveNode, { Inner, owner, scope: context.scope, admission })
 }
 
-function SessionPlaybackLiveNode({ Inner, owner, scope, admission }: {
-  Inner: ComponentType<any>; owner: NodeProps; scope: PlaybackScope; admission: PlaybackAdmission
+function SessionPlaybackLiveNode({ Inner, owner, scope, admission, retainNative = false }: {
+  Inner: ComponentType<any>; owner: NodeProps; scope: PlaybackScope; admission: PlaybackAdmission; retainNative?: boolean
 }) {
   const node = owner.node as NonNullable<SourceNode> | undefined
+  const nativeEntered = useRef(false)
   const sourceKey = String(node?.key)
   const ownerKey = identity(sourceKey, owner.groupPart)
   const ids = useMemo(() => {
@@ -767,7 +780,9 @@ function SessionPlaybackLiveNode({ Inner, owner, scope, admission }: {
     scope.playback.subscribeSourceChanges(ids, listener), [scope, ids])
   useSyncExternalStore(subscribe, read, read)
   if (node?.kind !== 'assistant-step') {
-    return scope.playback.read(segmentId(sourceKey, -1)).entered
+    const entered = !scope.active || scope.playback.read(segmentId(sourceKey, -1)).entered
+    nativeEntered.current ||= entered
+    return entered || (retainNative && nativeEntered.current)
       ? createElement(SessionPlaybackAtomic, { Inner, owner, scope, sourceKey }) : null
   }
   return createElement(SessionPlaybackAssistant, { Inner: Inner as ComponentType<AssistantProps>,

@@ -1,6 +1,6 @@
 # 开发与维护指南
 
-适用版本：`0.11.0-rebuild.28`。日常开关与调参见 [主说明](../README.md)，模块职责和完整源码树见 [架构指南](architecture.md)。
+适用版本：`0.11.0-rebuild.29`。日常开关与调参见 [主说明](../README.md)，模块职责和完整源码树见 [架构指南](architecture.md)。
 
 ## 源码与安装包的区别
 
@@ -96,7 +96,7 @@ pnpm exec vitest run tests/session-playback.client.spec.tsx tests/entry-baseline
 3. 独立审查：检查作用范围、边界和用户操作流程。
 4. 安装到目标 profile 后的真实页面：确认版本、设置、console/插槽错误、滚动几何和录屏表现；这一步需要真实已连接界面或受支持的诊断通道。
 
-候选版的检查结果见 [rebuild.28 变更](changes-0.11.0-rebuild.28.md)。不要用另起模拟页面、旧动图或 jsdom 截图替代目标 WebView。
+候选版的检查结果见 [rebuild.29 变更](changes-0.11.0-rebuild.29.md)。不要用另起模拟页面、旧动图或 jsdom 截图替代目标 WebView。
 
 ## 诊断和维护边界
 

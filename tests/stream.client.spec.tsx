@@ -930,7 +930,7 @@ describe('client plugin lifecycle', () => {
     expect(contextEntry?.component).toBe(ContextRow)
   })
 
-  it('never wraps Host chrome rows (turn-process / turn-tail)', async () => {
+  it('keeps process chrome native while admitting completed-turn tails through playback', async () => {
     function ProcessRow() {
       return <div>process</div>
     }
@@ -968,16 +968,15 @@ describe('client plugin lifecycle', () => {
     const tailEntry = entries.find(item => item.options.key === 'turn-tail')
     const contextEntry = entries.find(item => item.options.key === 'context')
 
-    // Host chrome keeps its bare renderer: the wrapper element would defeat
-    // ChatView's `.flowItem:empty { display: none }` erasure of a null-rendered
-    // summary row, and would push the summary label through the streamed-text
-    // reveal engine. Agent output still rides the follow boundary.
+    // Running/process chrome stays immediate. Completed-turn deliverables and
+    // file summaries share the presentation queue with preceding Agent output.
     expect(processEntry?.component).toBe(ProcessRow)
-    expect(tailEntry?.component).toBe(TailRow)
+    expect(tailEntry?.component).not.toBe(TailRow)
     expect(contextEntry?.component).not.toBe(ContextRow)
 
     await fiber.dispose()
     expect(contextEntry?.component).toBe(ContextRow)
+    expect(tailEntry?.component).toBe(TailRow)
   })
 
   it('leaves a late tool-call native when the playback flow is absent', async () => {

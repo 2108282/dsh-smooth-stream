@@ -33,8 +33,8 @@ export const inject = ['slots']
 
 const STREAM_MODES: readonly string[] = ['typewriter', 'teleprompter']
 const STREAM_PRESETS: readonly string[] = ['realtime', 'balanced', 'silky']
-const SKIP_WRAP = new Set(['user', 'steering', 'command-input', 'turn-process', 'turn-tail'])
-const MANAGED_NODE_KINDS = new Set(['assistant-step', 'tool-call', 'context', 'command', 'system-prompt', 'model-retry'])
+const SKIP_WRAP = new Set(['user', 'steering', 'command-input', 'turn-process'])
+const MANAGED_NODE_KINDS = new Set(['assistant-step', 'tool-call', 'context', 'command', 'system-prompt', 'model-retry', 'turn-tail'])
 
 /** React function/class or an exotic component such as memo/forwardRef/lazy. */
 function isWrappableComponent(value: unknown): value is ComponentType<any> {

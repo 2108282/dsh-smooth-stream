@@ -226,6 +226,9 @@ const { AssistantMarkdown } = await vi.importActual<{
 const { RetryNodeView } = await vi.importActual<{
   RetryNodeView: ComponentType<Record<string, unknown>>
 }>('@deepseek-ai/dsh-client-ui-chat/src/client/chat/MessageItem.tsx')
+const { TurnTailNodeView } = await vi.importActual<{
+  TurnTailNodeView: ComponentType<Record<string, unknown>>
+}>('@deepseek-ai/dsh-client-ui-chat/src/client/chat/TurnTailNodeView.tsx')
 const { ChatGroupSeat } = await vi.importActual<{
   ChatGroupSeat: ComponentType<Record<string, unknown>>
 }>('@deepseek-ai/dsh-client-ui-chat/src/client/chat/ChatGroupSeat.tsx')
@@ -358,12 +361,22 @@ function atomicCard(key: string, kind: 'context' | 'command' | 'system-prompt'):
   } as unknown as SourceNode
 }
 
+function turnTail(turn: number, seq: number): SourceNode {
+  return {
+    key: `tail:${turn}`, id: String(turn), kind: 'turn-tail', anchorSeq: seq + 0.1,
+    target: 'chat', visibility: 'visible', groupTree: 'turn',
+    data: { turn, seq, time: 0, closing: null, branchUnavailable: true },
+    location: { kind: 'turn', turn: { turn, status: 'closed', steps: [], data: new Map(),
+      end: { seq, data: { turn, reason: { kind: 'completed' } } } } },
+  } as unknown as SourceNode
+}
+
 function entry(key: string, groupPart?: string): Entry {
   return { kind: 'node', key, ...(groupPart === undefined ? {} : { groupPart }) } as Entry
 }
 
 /** Only the shipped Inner renderers are replaced; all admission, projection and clocks are real. */
-function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolean; markdown?: boolean; officialMarkdown?: boolean; officialRetry?: boolean; officialGroup?: boolean; children?: boolean; cold?: boolean; nativeSeats?: boolean; nativeLayout?: boolean; groupSelectors?: boolean; managedKinds?: readonly string[]; settings?: Partial<StreamSettings>; reasoningDelta?: (text: string) => string } = {}) {
+function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolean; markdown?: boolean; officialMarkdown?: boolean; officialRetry?: boolean; officialTurnTail?: boolean; officialGroup?: boolean; children?: boolean; cold?: boolean; nativeSeats?: boolean; nativeLayout?: boolean; groupSelectors?: boolean; managedKinds?: readonly string[]; settings?: Partial<StreamSettings>; reasoningDelta?: (text: string) => string } = {}) {
   const source = cell(new Map<string, SourceNode>())
   let sessionId = 'single-clock-session'
   type WireEntry = EntryBaselineWindow['entries'][number]
@@ -392,6 +405,15 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
     })
     for (const node of values) {
       const prior = previous.find(candidate => candidate.key === node.key)
+      if (node.kind === 'turn-tail') {
+        // The native Chat anchor has a synthetic +0.1 offset; provenance is the
+        // real integer turn/end event, never a manufactured tool/call packet.
+        const data = node.data as { seq: number; turn: number }
+        if (prior === undefined) emit('turn/end', data.seq, {
+          turn: data.turn, reason: { kind: 'completed' },
+        })
+        continue
+      }
       if (node.kind !== 'assistant-step') {
         if (prior === undefined) emit('tool/call', node.anchorSeq, node.data)
         continue
@@ -435,7 +457,11 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
   const groupSource = cell(new Map<string, Group>())
   const lookup = vi.fn((key: string) => source.getSnapshot().get(key))
   let builder = { get: lookup }
-  const chat = { nodes: builder }
+  const chat = { nodes: builder,
+    locations: { getTurn: (turn: number) => [...source.getSnapshot().values()].filter(node =>
+      (node.location.kind === 'turn' || node.location.kind === 'step') && node.location.turn.turn === turn).map(node => node.key) },
+    timeline: { turnOrder: [1] },
+  }
   const preferences = cell<StreamSettings>({ ...DEFAULT_STREAM_SETTINGS, enabled: true, controlScroll: false, ...options.settings })
   const ready = cell(options.ready ?? true)
   const settings: SettingsSource = {
@@ -452,8 +478,23 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
   const mounts: string[] = []
   let currentPlayback: PlaybackScope | undefined
   const child = createElement('small', { 'data-testid': 'official-child' }, 'official child')
+  const tailContent = cell({ label: '已编辑 4 个文件 +82 -0', path: 'src/edited.ts' })
+  // This is the feature slot's probe content, not a replacement implementation
+  // of ChangedFiles. The surrounding TurnTailNodeView and slot owner are native.
+  const TailSlotProbe = ({ openFile }: { openFile: (path: string) => void }) => {
+    const value = useSyncExternalStore(tailContent.subscribe, tailContent.getSnapshot, tailContent.getSnapshot)
+    const [expanded, setExpanded] = useState(false)
+    return createElement('section', { 'data-changed-files': '' },
+      createElement('header', null, value.label),
+      createElement('button', { 'data-tail-toggle': '', 'aria-expanded': expanded,
+        onClick: () => setExpanded(current => !current) }, 'Files'),
+      expanded ? createElement('button', { 'data-tail-open': '', 'data-path-label': '',
+        onClick: () => openFile(value.path) }, value.path) : null)
+  }
   const slot = vi.fn((name: string, props: Record<string, unknown>) => name === 'conversation.chat.reasoning.body'
-    ? renderText(String(props.text ?? ''), Boolean(props.running)) : null)
+    ? renderText(String(props.text ?? ''), Boolean(props.running))
+    : options.officialTurnTail && name === 'conversation.chat.turnTail'
+      ? createElement(TailSlotProbe, { openFile: props.openFile as (path: string) => void }) : null)
   const t = vi.fn((key: string, values?: Record<string, unknown>) => {
     if (options.officialRetry && values !== undefined) {
       if (key === 'message.retry.countdown') return `retry in ${values.seconds}s`
@@ -476,7 +517,7 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
     const group = useSyncExternalStore(groupSource.subscribe, () => groupSource.getSnapshot().get(key), () => groupSource.getSnapshot().get(key))
     return selector(group)
   }) as ChatFlowSlotProps['useChatGroup']
-  const useChat = ((selector: (snapshot: typeof chat) => unknown) => selector(chat)) as ChatFlowSlotProps['useChat']
+  const useChat = ((selector: (snapshot: typeof chat) => unknown) => selector(chat)) as unknown as ChatFlowSlotProps['useChat']
   const useGroupAction: ChatFlowSlotProps['useGroupAction'] = () => useRef<HTMLDivElement>(null)
   const useDisclosure: AssistantOwner['useDisclosure'] = () => {
     const [expanded, setExpanded] = useState(options.expanded ?? true)
@@ -499,6 +540,9 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
     seenNodes.push(props)
     const [mounted] = useState(() => { mounts.push(node.key); return true })
     if (options.officialRetry && (node.kind as string) === 'model-retry') return createElement(RetryNodeView, { ...props })
+    if (options.officialTurnTail && (node.kind as string) === 'turn-tail') return createElement(TurnTailNodeView, {
+      ...props, useChat, useAccess: () => false, usePerformanceUsage: (select: (mode: string) => unknown) => select('compact'),
+    })
     if (node.kind !== 'assistant-step') return createElement('aside', { 'data-node': node.key },
       createElement('svg', { 'data-card-icon': node.key }),
       createElement('header', null, (node.data as { root?: { text?: string } }).root?.text ?? `complete ${node.key}`),
@@ -606,7 +650,7 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
     return options.nativeLayout ? createElement('div', { 'data-slot': 'conversation.chat.flow' }, tree) : tree
   }
   return {
-    tree, props, preferences, ready, seenNodes, seenFlows, mounts, slot, t, extras, FlowInner, NodeInner, sessions, lookup, nodeReads,
+    tree, props, preferences, ready, seenNodes, seenFlows, mounts, slot, t, extras, FlowInner, NodeInner, sessions, lookup, nodeReads, tailContent,
     playback: () => currentPlayback,
     replaceBuilder() {
       builder = { get: lookup }
@@ -1331,6 +1375,145 @@ describe('session playback injected into the official flow and keyed renderers',
       view.unmount()
       vi.useRealTimers()
     }
+  })
+
+  it.each([false, true])('queues the native turn-tail behind a closed final response using the real end seq (strict=%s)', async (strict: boolean) => {
+    const f = fixture({ strict, officialTurnTail: true, managedKinds: ['assistant-step', 'tool-call', 'turn-tail'] })
+    const view = render(f.tree())
+    const answer = 'final response still revealing after the backend closed '.repeat(12)
+    const final = assistant('assistant:1', answer, { closed: true })
+    const tail = turnTail(1, 200)
+    const nextAnswer = 'next response must wait for the file summary'
+    const following = assistant('assistant:3', nextAnswer)
+    const summary = () => view.container.querySelector('[data-turn-tail="1"] header')?.textContent ?? ''
+    await act(async () => { f.set([final, tail, following]); view.rerender(f.tree()) })
+    expect(f.playback()!.baseline.isLiveSeq(200)).toBe(true)
+    expect(f.playback()!.baseline.isLiveSeq(200.1)).toBe(false)
+    await paint(4)
+    expect(text(view.container, final.key)!.length).toBeGreaterThan(0)
+    expect(text(view.container, final.key)!.length).toBeLessThan(answer.length)
+    expect(view.container.querySelector('[data-turn-tail]')).toBeNull()
+    expect(row(view.container, following.key)).toBeNull()
+    await until(() => text(view.container, final.key) === answer, () => {
+      if (text(view.container, final.key) !== answer) expect(view.container.querySelector('[data-turn-tail]')).toBeNull()
+    })
+    await until(() => summary().length > 0)
+    expect(summary().length).toBeLessThan(f.tailContent.getSnapshot().label.length)
+    expect(row(view.container, following.key)).toBeNull()
+    await until(() => text(view.container, following.key) === nextAnswer)
+    expect(summary()).toBe(f.tailContent.getSnapshot().label)
+    const owner = f.slot.mock.calls.find((call: [string, Record<string, unknown>]) => call[0] === 'conversation.chat.turnTail')![1]
+    expect(owner).toMatchObject({ seq: 200, openFile: f.extras.openFile })
+    expect(owner.turn).toBe(tail.location.kind === 'turn' ? tail.location.turn : undefined)
+  })
+
+  it('holds a late native turn-tail until an already visible response receives its protocol seal', async () => {
+    const f = fixture({ officialTurnTail: true, managedKinds: ['assistant-step', 'turn-tail'] })
+    const view = render(f.tree())
+    const answer = 'the entire visible response is still an open source'
+    const running = assistant('assistant:1', answer, { status: 'running', closed: true })
+    const tail = turnTail(1, 200)
+    // The end packet is live before its native entry is published to the Flow.
+    await act(async () => { f.set([running, tail], [entry(running.key)]); view.rerender(f.tree()) })
+    await until(() => text(view.container, running.key) === answer)
+    await act(async () => { f.set([running, tail]); view.rerender(f.tree()) })
+    await paint(8)
+    expect(view.container.querySelector('[data-turn-tail]')).toBeNull()
+    expect(f.playback()!.baseline.isLiveSeq(200)).toBe(true)
+    await act(async () => { f.set([assistant('assistant:1', answer, { closed: true }), tail]); view.rerender(f.tree()) })
+    await until(() => view.container.querySelector('[data-turn-tail] header')?.textContent === f.tailContent.getSnapshot().label)
+  })
+
+  it.each(['replace', 'prepend'] as const)('shows %s native turn-tail history without entering the playback ledger', async (kind: 'replace' | 'prepend') => {
+    const f = fixture({ officialTurnTail: true, managedKinds: ['assistant-step', 'turn-tail'] })
+    const view = render(f.tree())
+    const register = vi.spyOn(PlaybackScope.prototype, 'register')
+    const upsert = vi.spyOn(SessionPlayback.prototype, 'upsert')
+    const history = assistant('assistant:1', 'complete historical final response', { closed: true })
+    const tail = turnTail(1, 200)
+    await act(async () => { f.set([history, tail], [entry(history.key), entry(tail.key)], kind); view.rerender(f.tree()) })
+    expect(text(view.container, history.key)).toBe('complete historical final response')
+    expect(view.container.querySelector('[data-turn-tail] header')?.textContent).toBe(f.tailContent.getSnapshot().label)
+    expect(f.playback()!.baseline.isLiveSeq(200)).toBe(false)
+    expect(register).not.toHaveBeenCalled()
+    expect(upsert).not.toHaveBeenCalled()
+    expect((f.playback()!.playback as unknown as { sourceListeners: Map<string, unknown> }).sourceListeners.size).toBe(0)
+  })
+
+  it('keeps the admitted native turn-tail instance, file action and disclosure state across live updates and enable changes', async () => {
+    const f = fixture({ strict: true, officialTurnTail: true, managedKinds: ['assistant-step', 'turn-tail'] })
+    const view = render(f.tree())
+    const tail = turnTail(1, 200)
+    await act(async () => { f.set([assistant('assistant:1', 'completed answer'), tail]); view.rerender(f.tree()) })
+    await until(() => view.container.querySelector('[data-turn-tail] header')?.textContent === f.tailContent.getSnapshot().label)
+    const native = view.container.querySelector('[data-turn-tail]')!
+    const toggle = native.querySelector<HTMLButtonElement>('[data-tail-toggle]')!
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    const open = native.querySelector<HTMLButtonElement>('[data-tail-open]')!
+    await until(() => open.textContent === 'src/edited.ts')
+    fireEvent.click(open)
+    expect(f.extras.openFile).toHaveBeenLastCalledWith('src/edited.ts')
+    const register = vi.spyOn(PlaybackScope.prototype, 'register')
+    await act(async () => { f.tailContent.set({ label: '已编辑 5 个文件 +90 -1', path: 'src/changed.ts' }) })
+    await until(() => native.querySelector('header')?.textContent === '已编辑 5 个文件 +90 -1' && open.textContent === 'src/changed.ts')
+    expect(view.container.querySelector('[data-turn-tail]')).toBe(native)
+    expect(native.querySelector('[data-tail-open]')).toBe(open)
+    expect(register).not.toHaveBeenCalled()
+    await act(async () => { f.preferences.set({ ...f.preferences.getSnapshot(), enabled: false }) })
+    expect(view.container.querySelector('[data-turn-tail]')).toBe(native)
+    expect(native.querySelector('[data-tail-toggle]')).toBe(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(open.textContent).toBe('src/changed.ts')
+    fireEvent.click(open)
+    expect(f.extras.openFile).toHaveBeenLastCalledWith('src/changed.ts')
+    await act(async () => { f.preferences.set({ ...f.preferences.getSnapshot(), enabled: true }) })
+    expect(view.container.querySelector('[data-turn-tail]')).toBe(native)
+    expect(native.querySelector('[data-tail-open]')).toBe(open)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(native.querySelector('header')?.textContent).toBe('已编辑 5 个文件 +90 -1')
+    await paint(8)
+    expect(open.textContent).toBe('src/changed.ts')
+  })
+
+  it.each([false, true])('adopts a pending turn-tail on disable without replaying its file summary on enable (initially disabled=%s)', async (disabled: boolean) => {
+    const f = fixture({ officialTurnTail: true, managedKinds: ['assistant-step', 'turn-tail'], settings: { enabled: !disabled } })
+    const view = render(f.tree())
+    const answer = 'long final response before the native file summary '.repeat(20)
+    await act(async () => { f.set([assistant('assistant:1', answer), turnTail(1, 200)]); view.rerender(f.tree()) })
+    if (!disabled) {
+      await paint(4)
+      expect(view.container.querySelector('[data-turn-tail]')).toBeNull()
+      await act(async () => { f.preferences.set({ ...f.preferences.getSnapshot(), enabled: false }) })
+    }
+    expect(text(view.container, 'assistant:1')).toBe(answer)
+    const native = view.container.querySelector('[data-turn-tail]')!
+    expect(native.querySelector('header')?.textContent).toBe(f.tailContent.getSnapshot().label)
+    fireEvent.click(native.querySelector('[data-tail-toggle]')!)
+    const open = native.querySelector('[data-tail-open]')!
+    fireEvent.click(open)
+    expect(f.extras.openFile).toHaveBeenLastCalledWith('src/edited.ts')
+    await act(async () => { f.preferences.set({ ...f.preferences.getSnapshot(), enabled: true }) })
+    expect(view.container.querySelector('[data-turn-tail]')).toBe(native)
+    expect(native.querySelector('[data-tail-open]')).toBe(open)
+    expect(native.querySelector('header')?.textContent).toBe(f.tailContent.getSnapshot().label)
+    await paint(8)
+    expect(open.textContent).toBe('src/edited.ts')
+  })
+
+  it('releases a null native turn-tail without blocking the following response', async () => {
+    const f = fixture({ strict: true, officialTurnTail: true, managedKinds: ['assistant-step', 'turn-tail'] })
+    f.slot.mockImplementation(() => null)
+    const view = render(f.tree())
+    const following = 'response after an empty deliverables tail'
+    await act(async () => {
+      f.set([assistant('assistant:1', 'preceding answer'), turnTail(1, 200), assistant('assistant:3', following)])
+      view.rerender(f.tree())
+    })
+    await until(() => text(view.container, 'assistant:3') === following)
+    expect(view.container.querySelector('[data-turn-tail]')).toBeNull()
+    expect(f.slot.mock.calls.some((call: [string, Record<string, unknown>]) => call[0] === 'conversation.chat.turnTail')).toBe(true)
+    expect(f.playback()!.playback.read(JSON.stringify(['tail:1', -1]))).toMatchObject({ entered: true, pending: false })
   })
 
   it('keeps native Flow mounted and skips playback sources while the feature is disabled', () => {
@@ -3442,7 +3625,7 @@ describe('session playback injected into the official flow and keyed renderers',
   })
 
   it('wraps actual runtime slot entries in place, handles late registration and restores officials on disposal', async () => {
-    const f = fixture()
+    const f = fixture({ officialTurnTail: true })
     const ctx = new Context()
     await ctx.plugin(SlotRegistry).await()
     ctx.slots.register({ name: 'root', children: {
@@ -3454,27 +3637,42 @@ describe('session playback injected into the official flow and keyed renderers',
     } } as never, f.FlowInner as never)
     ctx.slots.register({ name: 'conversation.chat.node', key: 'assistant-step', priority: 20,
       children: { 'official.assistant.child': { kind: 'list', scope: 'session' } } } as never, f.NodeInner as never)
+    ctx.slots.register({ name: 'conversation.chat.node', key: 'turn-tail', priority: 20,
+      children: { 'conversation.chat.turnTail': { kind: 'list', scope: 'session' } } } as never, f.NodeInner as never)
     const flow = ctx.slots.entries('conversation.chat.flow')[0]!
     const node = ctx.slots.entries('conversation.chat.node')[0]!
+    const tail = ctx.slots.entries('conversation.chat.node').find(item => item.options.key === 'turn-tail')!
     const flowOptions = flow.options
     const nodeOptions = node.options
+    const tailOptions = tail.options
     ctx.provide('sessions', f.sessions as never)
     const plugin = ctx.plugin({ inject: [...inject], apply })
     try {
       await plugin.await()
       expect(flow.component).not.toBe(f.FlowInner)
       expect(node.component).not.toBe(f.NodeInner)
+      expect(tail.component).not.toBe(f.NodeInner)
       expect(flow.options).toBe(flowOptions)
       expect(node.options).toBe(nodeOptions)
+      expect(tail.options).toBe(tailOptions)
       expect(flow.children).toBeDefined()
       expect(node.children).toBeDefined()
-      f.useRuntime(flow.component as ComponentType<ChatFlowSlotProps>, node.component as ComponentType<ProbeOwner>)
+      expect(tail.children).toBeDefined()
+      const RuntimeNode: ComponentType<ProbeOwner> = props => createElement(
+        ((props.node.kind as string) === 'turn-tail' ? tail.component : node.component) as ComponentType<ProbeOwner>, props)
+      f.useRuntime(flow.component as ComponentType<ChatFlowSlotProps>, RuntimeNode)
       const view = render(f.tree())
       await act(async () => {
-        f.set([assistant('assistant:1', 'official runtime answer')])
+        f.set([assistant('assistant:1', 'official runtime answer'), turnTail(1, 200)])
         view.rerender(f.tree())
       })
+      expect(view.container.querySelector('[data-turn-tail]')).toBeNull()
       await until(() => text(view.container, 'assistant:1') === 'official runtime answer')
+      await until(() => view.container.querySelector('[data-turn-tail] header')?.textContent === f.tailContent.getSnapshot().label)
+      fireEvent.click(view.container.querySelector('[data-tail-toggle]')!)
+      const open = view.container.querySelector('[data-tail-open]')!
+      fireEvent.click(open)
+      expect(f.extras.openFile).toHaveBeenCalledWith('src/edited.ts')
       const Late = () => createElement('aside', null, 'late official tool')
       ctx.slots.register({ name: 'conversation.chat.node', key: 'tool-call' } as never, Late as never)
       await act(async () => { await Promise.resolve() })
@@ -3483,6 +3681,7 @@ describe('session playback injected into the official flow and keyed renderers',
       await act(async () => { plugin.dispose() })
       expect(flow.component).toBe(f.FlowInner)
       expect(node.component).toBe(f.NodeInner)
+      expect(tail.component).toBe(f.NodeInner)
       expect(late.component).toBe(Late)
       expect(text(view.container, 'assistant:1')).toBe('official runtime answer')
     } finally {

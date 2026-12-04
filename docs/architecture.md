@@ -1,6 +1,6 @@
 # 架构与源码导航
 
-本文面向 `0.11.0-rebuild.28`，依据当前 [package.json](../package.json)、[Host 入口](../src/index.ts) 和 [浏览器入口](../src/client/index.ts) 的实际源码整理。先说明功能如何连接，再提供文件地图。这里描述的是代码行为与验证范围，不是设备帧率或视觉效果的保证。
+本文面向 `0.11.0-rebuild.29`，依据当前 [package.json](../package.json)、[Host 入口](../src/index.ts) 和 [浏览器入口](../src/client/index.ts) 的实际源码整理。先说明功能如何连接，再提供文件地图。这里描述的是代码行为与验证范围，不是设备帧率或视觉效果的保证。
 
 ## 1. 这个插件负责什么
 
@@ -199,7 +199,9 @@ wire index 可能稀疏，不能直接当作 `node.data.blocks` 下标。`alignS
 - 原生 group selector、group action 与 disclosure 仍负责真正的数据、折叠和定位；插件只观察或在尚未获准入场时暂缓返回可见分组。
 - 生命周期清理区分暂时的 Suspense 隐藏与真正离开，避免短暂隐藏就销毁整条播放进度。
 
-[rendererAdapter.ts](../src/client/rendererAdapter.ts) 负责原位包装 keyed `conversation.chat.node`。当前入口明确纳入 `assistant-step`、`tool-call`、`context`、`command`、`system-prompt`、`model-retry`；`user`、`steering`、`command-input`、`turn-process`、`turn-tail` 等不由这组装饰器接管。
+[rendererAdapter.ts](../src/client/rendererAdapter.ts) 负责原位包装 keyed `conversation.chat.node`。当前入口明确纳入 `assistant-step`、`tool-call`、`context`、`command`、`system-prompt`、`model-retry`、`turn-tail`；`user`、`steering`、`command-input`、`turn-process` 等不由这组装饰器接管。
+
+回合尾部 `turn-tail` 与正文位于同一 Flow，包含“已编辑”文件汇总、交付文件及原生回合操作。其 `data.seq` 是真实 `turn/end` 事件，用于基线来源判断；`anchorSeq` 带宿主合成偏移，只用于呈现排序。尾部作为原子来源等待前文排空与封口，准入后复用原生组件及交互；已准入的实时尾部在设置切换时保留组件实例，历史尾部仍直接显示。
 
 没有 Flow playback context 时，节点包装器直接回到原组件；它不会在当前入口里自动启动旧字符串 hook。卸载时，两个 adapter 都仅在 entry 仍是自己包装的版本时还原它，避免覆盖别的插件之后的更改。
 

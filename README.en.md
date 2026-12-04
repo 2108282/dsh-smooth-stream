@@ -2,7 +2,7 @@
 
 Session-scoped progressive playback and optional smooth scrolling for DeepSeek Harness. The plugin reuses official chat renderers and controls presentation timing without changing backend tool execution.
 
-Current `test` candidate: **0.11.0-rebuild.28**. This version includes foreground wake recovery and incremental empty-state markers while preserving empty-seat spacing fixes at both flow levels. See the [release notes](docs/changes-0.11.0-rebuild.28.md).
+Current `test` candidate: **0.11.0-rebuild.29**. Completed-turn file summaries and deliverable cards now join the response playback queue, preserving foreground wake recovery and incremental empty-seat layout fixes. See the [release notes](docs/changes-0.11.0-rebuild.29.md).
 
 [中文](README.md) · [Documentation index](docs/README.md) · [Source tree and architecture, Chinese](docs/architecture.md) · [Development and maintenance, Chinese](docs/maintenance.md) · [MIT license](LICENSE)
 
@@ -12,6 +12,7 @@ Current `test` candidate: **0.11.0-rebuild.28**. This version includes foregroun
 |---|---|
 | Shared session playback | Response text, reasoning summaries, expanded reasoning bodies and supported native-card text share a queue and character budget |
 | Protocol ordering | Successors wait for visible predecessor text to drain and for an explicit block-end or durable settlement boundary |
+| Completed-turn ordering | Edited-file summaries, deliverable cards and native turn actions wait for preceding response playback; native buttons, previews and actions are retained |
 | Native rendering | Official Markdown, code, image and tool-card components retain ownership of content and interaction |
 | History baseline | Existing prefixes, reasoning, tools, late history, older pages and session re-entry display without replay |
 | Reasoning disclosure | Live reasoning may open automatically; manual choices are respected, and queue completion does not force it closed |
@@ -115,7 +116,7 @@ The [architecture guide](docs/architecture.md) maps these steps to source files.
 
 - Manifest range: DSH `>=0.2.3-alpha.3 <0.3.0`. Sources and tests currently target the `0.2.3-alpha.3` contracts; the range does not mean every future build has been tested.
 - Node.js: `^24.22.3 || >=26.13.1`; use the pnpm version declared in the [manifest](package.json).
-- See the [release notes](docs/changes-0.11.0-rebuild.28.md) for this candidate's verification results.
+- See the [release notes](docs/changes-0.11.0-rebuild.29.md) for this candidate's verification results.
 - jsdom structure, selector and lifecycle assertions do not establish real-browser pixel layout or frame-rate gains. The incremental empty-state change still needs visual verification in the actual WebView.
 - Historical demos, site pages and old benchmark claims do not establish the current candidate's visual behavior.
 
