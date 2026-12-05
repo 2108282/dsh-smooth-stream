@@ -345,6 +345,64 @@ describe('SessionPlayback', () => {
     expect(playback.read('next').text).toBe('b')
   })
 
+  it.each(['upsert', 'updateSegments', 'patch'] as const)(
+    'preserves same-generation progress when sealed text resumes through %s', async (method: 'upsert' | 'updateSegments' | 'patch') => {
+      const playback = createPlayback()
+      const original = '😀first thought'
+      const body = (text: string, sealed: boolean): PlaybackSegment => ({
+        ...segment('body', [1], text, sealed), generation: 'same-attempt',
+      })
+      const next = segment('next', [2], 'next')
+      const update = (text: string, sealed: boolean) => {
+        const segments = [body(text, sealed), next]
+        if (method === 'patch') playback.patch('owner', segments, [], true)
+        else playback[method]('owner', segments, true)
+      }
+      playback.upsert('owner', [body(original, true), next], true)
+      await settle()
+      paint(2)
+      await settle()
+      const prefix = playback.read('body').text
+      expect(prefix).toBe('😀f')
+
+      // A seal describes a protocol boundary, not a new source generation.
+      // Reopening it must retain even a partially revealed prefix.
+      update(original, false)
+      expect(playback.readCurrent('body')).toMatchObject({ text: prefix, entered: true, pending: true })
+      await settle()
+      const second = `${original}\n\nsecond thought`
+      update(second, false)
+      expect(playback.readCurrent('body').text).toBe(prefix)
+      await settle()
+      paint(100)
+      await settle()
+      expect(playback.read('body')).toEqual({ text: second, entered: true, pending: true })
+      expect(playback.read('next').entered).toBe(false)
+
+      update(second, true)
+      await settle()
+      paint(100)
+      await settle()
+      expect(playback.read('next').text).toBe('next')
+
+      // The same rule applies after the old body has completely drained.
+      const third = `${second}\n\nthird thought`
+      update(third, false)
+      expect(playback.readCurrent('body')).toEqual({ text: second, entered: true, pending: true })
+      await settle()
+      expect(playback.read('next').entered).toBe(false)
+      paint(1)
+      await settle()
+      expect(playback.read('body').text).toBe(`${second}\n`)
+      update(third, true)
+      await settle()
+      paint(100)
+      await settle()
+      expect(playback.read('body')).toEqual({ text: third, entered: true, pending: false })
+      expect(playback.read('next').text).toBe('next')
+    },
+  )
+
   it('enters empty sealed cards atomically and only when they reach the head', async () => {
     const playback = createPlayback()
     playback.upsert('owner', [

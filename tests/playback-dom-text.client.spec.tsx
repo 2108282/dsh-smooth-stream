@@ -1224,6 +1224,86 @@ describe('usePlaybackDomText', () => {
     expect(row.textContent).toBe(`/compact${summary}`)
   })
 
+  it('paces consecutive native read summary buttons while preserving titles, hidden output and file actions', async () => {
+    const playback = engine()
+    const upsert = vi.spyOn(playback, 'upsert')
+    const openFile = vi.fn()
+    const toggle = vi.fn()
+    const summaries = ['src/…/first.ts', 'src/…/second.ts', 'src/…/third.ts']
+    const view = render(<section>
+      {summaries.map((summary, index) => <Probe key={summary} playback={playback} owner={`read:${index}`} order={[index]}>
+        <div data-inspect-scope data-variant="read" data-tool="read">
+          <DisclosureRow icon={<svg data-read-icon={index} />} title="读取" open={false} expandable expandOnRowClick
+            onToggle={toggle} headerAccessory={<button>Inspect</button>}
+            collapsedContent={<><span data-shimmer-decoration aria-hidden>·</span>
+              {/* ToolRow's file-summary branch deliberately has no data-path-label. */}
+              <button data-read-summary={index} title={`/full/project/${summary}`} onClick={event => {
+                event.stopPropagation()
+                openFile(summary)
+              }}><TextShimmer>{summary}</TextShimmer></button></>}>
+            <pre>unmounted file output</pre>
+          </DisclosureRow>
+          <pre hidden>hidden file output</pre>
+        </div>
+      </Probe>)}
+    </section>)
+    await settle()
+    const buttons = summaries.map((_, index) => view.container.querySelector<HTMLButtonElement>(`[data-read-summary="${index}"]`)!)
+    const rows = Array.from(view.container.querySelectorAll<HTMLElement>('[data-disclosure-row]'))
+    const icons = Array.from(view.container.querySelectorAll('[data-read-icon]'))
+    expect(buttons.map(button => button.textContent)).toEqual(['', '', ''])
+    expect(rows.map(row => row.textContent)).toEqual(['读取·', '读取·', '读取·'])
+    for (const [index, summary] of summaries.entries()) {
+      expect(registered(upsert, `read:${index}`).map(segment => [segment.text, segment.baselineChars])).toEqual([
+        ['读取', 2], [summary, undefined], ['Inspect', 7],
+      ])
+    }
+    expect(view.container.querySelectorAll('pre')).toHaveLength(3)
+    expect(Array.from(view.container.querySelectorAll('pre')).map(node => node.textContent)).toEqual(Array(3).fill('hidden file output'))
+    await paint()
+    expect(buttons.map(button => button.textContent)).toEqual(['s', '', ''])
+    fireEvent.click(buttons[0]!)
+    expect(openFile).toHaveBeenCalledWith(summaries[0])
+    expect(toggle).not.toHaveBeenCalled()
+    for (let index = 0; index < 80; index++) await paint()
+    expect(buttons.map(button => button.textContent)).toEqual(summaries)
+    expect(buttons[0]!.getAttribute('title')).toBe(`/full/project/${summaries[0]}`)
+    expect(Array.from(view.container.querySelectorAll('[data-read-icon]'))).toEqual(icons)
+    expect(view.getAllByRole('button', { name: 'Inspect' }).map(button => button.textContent)).toEqual(['Inspect', 'Inspect', 'Inspect'])
+  })
+
+  it('keeps native file-summary appends paced through host text changes and local subtree scans', async () => {
+    const playback = engine()
+    const tree = (summary: string, second = false) => <Probe playback={playback}>
+      <div data-inspect-scope data-variant="read" data-tool="read">
+        <DisclosureRow icon={null} title="读取" open={false} expandable expandOnRowClick onToggle={() => {}}
+          collapsedContent={<><button data-read-summary><TextShimmer>{summary}</TextShimmer></button>
+            {second && <button data-added-summary>next.ts</button>}
+            <button aria-label="tooltip action"><TextShimmer>tooltip</TextShimmer></button>
+            <button aria-haspopup="menu">Menu</button>
+            <span role="toolbar"><button>Copy</button></span></>} />
+      </div>
+      <DisclosureRow icon={null} title="Details" open={false} expandable expandOnRowClick onToggle={() => {}}
+        collapsedContent={<button>ordinary action</button>} />
+    </Probe>
+    const view = render(tree('first.ts'))
+    await settle()
+    await paint(2)
+    const button = view.container.querySelector('[data-read-summary]')!
+    expect(button.textContent).toBe('fi')
+    view.rerender(tree('first.ts:24', true))
+    await settle()
+    expect(button.textContent).toBe('fi')
+    expect(view.container.querySelector('[data-added-summary]')!.textContent).toBe('')
+    expect(view.getByRole('button', { name: 'Copy' }).textContent).toBe('Copy')
+    expect(view.getByRole('button', { name: 'tooltip action' }).textContent).toBe('tooltip')
+    expect(view.getByRole('button', { name: 'Menu' }).textContent).toBe('Menu')
+    expect(view.getByRole('button', { name: 'ordinary action' }).textContent).toBe('ordinary action')
+    for (let index = 0; index < 30; index++) await paint()
+    expect(button.textContent).toBe('first.ts:24')
+    expect(view.container.querySelector('[data-added-summary]')!.textContent).toBe('next.ts')
+  })
+
   it('paces clickable message paths and references without changing native actions or toolbar labels', async () => {
     const playback = engine()
     const upsert = vi.spyOn(playback, 'upsert')

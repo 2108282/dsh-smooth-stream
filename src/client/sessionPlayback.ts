@@ -590,7 +590,11 @@ export class SessionPlayback {
       this.states.set(segment.id, state)
       this.ledgerNeedsTrim = true
     } else {
-      const retry = state.generation !== segment.generation || (state.sealed && !segment.sealed)
+      // A boundary can reopen while the same source keeps growing. Retain its
+      // visible prefix; a new generation still resets even identical text, and
+      // a non-prefix reopen remains a retry for sources without generation IDs.
+      const retry = state.generation !== segment.generation
+        || (state.sealed && !segment.sealed && !unchangedText && !appended)
       if (retry) {
         this.cancelPendingFrame()
         this.resetClock()

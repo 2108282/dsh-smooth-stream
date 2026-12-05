@@ -2328,6 +2328,40 @@ describe('session playback injected into the official flow and keyed renderers',
     expect(progressed.length).toBeLessThan(appended.length)
   })
 
+  it('keeps the official automatic reasoning body mounted and its prefix when sealed summaries resume', async () => {
+    const f = fixture({ expanded: false, officialMarkdown: true, markdown: true, nativeSeats: true,
+      settings: { thinkAutoExpand: true } })
+    const view = render(f.tree())
+    const publish = async (value: string, sealed: boolean) => act(async () => {
+      f.set([assistant('assistant:1', '', { status: 'running', sealed: [sealed], blocks: [
+        { kind: 'reasoning', text: value },
+      ] })])
+      view.rerender(f.tree())
+    })
+    const body = () => view.container.querySelector('[data-variant="think"] p')?.parentElement
+    let reasoning = `**First summary**\n\n${'first body text '.repeat(12)}`
+    await publish(reasoning, false)
+    await paint(8)
+    const root = body()!
+    const firstParagraph = root.querySelector('p')
+    let prefix = root.textContent!
+    expect(prefix.length).toBeGreaterThan(0)
+    for (const heading of ['Second summary', 'Third summary']) {
+      await publish(reasoning, true)
+      prefix = root.textContent!
+      expect(body()).toBe(root)
+      reasoning += `\n\n**${heading}**\n\n${'later body text '.repeat(12)}`
+      await publish(reasoning, false)
+      expect(body()).toBe(root)
+      expect(root.querySelector('p')).toBe(firstParagraph)
+      expect(root.textContent).toBe(prefix)
+      await paint(8)
+      expect(body()).toBe(root)
+      expect(root.textContent!.startsWith(prefix)).toBe(true)
+      expect(root.textContent!.length).toBeGreaterThan(prefix.length)
+    }
+  })
+
   it('hands an automatic body to native text after manual close and reopen without delaying the response', async () => {
     const f = fixture({ expanded: false, settings: { thinkAutoExpand: true } })
     const view = render(f.tree())

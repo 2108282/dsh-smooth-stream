@@ -156,6 +156,16 @@ function nativeControl(element: Element): boolean {
   if (content !== null && shimmer != null && row?.hasAttribute('data-disclosure-row') && shimmer === row.lastElementChild
     && content === shimmer.firstElementChild && element === content.firstElementChild) return true
   if (!element.matches(CONTROLS)) return false
+  // Read ToolRow renders its openable file summary as a plain button without a
+  // path marker. Only that direct title sibling joins playback; ordinary
+  // disclosure actions, labelled icon buttons and menu triggers stay native.
+  const disclosure = element.closest('[data-disclosure-row]')
+  const headerContent = disclosure?.lastElementChild?.firstElementChild
+  const title = headerContent?.firstElementChild
+  if (disclosure !== null && disclosure.closest('[data-inspect-scope][data-variant="read"]') !== null
+    && element.matches('button:not([aria-label]):not([aria-haspopup])')
+    && title !== undefined && title !== null && element.parentElement === headerContent
+    && element !== title) return false
   // Message content can carry role=button without content-specific markers.
   // Disclosure targets and inline references are content too. Ordinary native
   // buttons, accessories and toolbar labels remain snapshots, and nested

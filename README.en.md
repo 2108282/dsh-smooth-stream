@@ -2,7 +2,7 @@
 
 Session-scoped progressive playback and optional smooth scrolling for DeepSeek Harness. The plugin reuses official chat renderers and controls presentation timing without changing backend tool execution.
 
-Current `test` candidate: **0.11.0-rebuild.29**. Completed-turn file summaries and deliverable cards now join the response playback queue, preserving foreground wake recovery and incremental empty-seat layout fixes. See the [release notes](docs/changes-0.11.0-rebuild.29.md).
+Current `test` candidate: **0.11.0-rebuild.30**. This revision preserves reasoning playback when the same source resumes after a seal and restores progressive playback for clickable read-file summaries. Completed-turn ordering, foreground wake recovery and incremental empty-seat layout fixes are retained. See the [release notes](docs/changes-0.11.0-rebuild.30.md).
 
 [中文](README.md) · [Documentation index](docs/README.md) · [Source tree and architecture, Chinese](docs/architecture.md) · [Development and maintenance, Chinese](docs/maintenance.md) · [MIT license](LICENSE)
 
@@ -16,6 +16,8 @@ Current `test` candidate: **0.11.0-rebuild.29**. Completed-turn file summaries a
 | Native rendering | Official Markdown, code, image and tool-card components retain ownership of content and interaction |
 | History baseline | Existing prefixes, reasoning, tools, late history, older pages and session re-entry display without replay |
 | Reasoning disclosure | Live reasoning may open automatically; manual choices are respected, and queue completion does not force it closed |
+| Source continuation | Appends in the same generation preserve visible text after a seal reopens; actual retries still reset playback |
+| Read summaries | Native read titles appear immediately, visible file summaries stream in order, and hidden output is excluded; file actions and menus remain native |
 | Optional follow | Smooth follow yields to the reader or host; disabling it leaves progressive text playback enabled |
 | Fast fold | Detaches process rows already hidden by the host; it does not choose when turns should fold |
 | Fast pipeline | Reversible instance-local optimization of compatible `animation-frame` publication paths |

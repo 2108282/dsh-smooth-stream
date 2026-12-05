@@ -1,6 +1,6 @@
 # 开发与维护指南
 
-适用版本：`0.11.0-rebuild.29`。日常开关与调参见 [主说明](../README.md)，模块职责和完整源码树见 [架构指南](architecture.md)。
+适用版本：`0.11.0-rebuild.30`。日常开关与调参见 [主说明](../README.md)，模块职责和完整源码树见 [架构指南](architecture.md)。
 
 ## 源码与安装包的区别
 
@@ -96,7 +96,7 @@ pnpm exec vitest run tests/session-playback.client.spec.tsx tests/entry-baseline
 3. 独立审查：检查作用范围、边界和用户操作流程。
 4. 安装到目标 profile 后的真实页面：确认版本、设置、console/插槽错误、滚动几何和录屏表现；这一步需要真实已连接界面或受支持的诊断通道。
 
-候选版的检查结果见 [rebuild.29 变更](changes-0.11.0-rebuild.29.md)。不要用另起模拟页面、旧动图或 jsdom 截图替代目标 WebView。
+候选版的检查结果见 [rebuild.30 变更](changes-0.11.0-rebuild.30.md)。不要用另起模拟页面、旧动图或 jsdom 截图替代目标 WebView。
 
 ## 诊断和维护边界
 
@@ -104,6 +104,8 @@ pnpm exec vitest run tests/session-playback.client.spec.tsx tests/entry-baseline
 - `maxFrameDeltaMs` 作用于文字预算，跟随运动仍独立采用 32ms 长帧限幅；二者不控制同一件事。
 - 诊断录制存在当前浏览器内存，刷新或卸载会丢失。停止时先取出并清理录制，再尝试写剪贴板；复制失败需修正权限后重新录制，不能保证再点停止就能重取原记录。
 - 设置 RPC 失败不等于保存成功；应依据设置卡错误与重试反馈。版本显示也应结合服务是否就绪及实际安装来源核对。
+- 正文封口后重新开流不一定是重试；同 generation 且文本不变或只追加时保留已显示前缀，generation 改变或非前缀重新开流仍重置。复现测试不能代替原始事件证据，不能仅凭新摘要出现就认定上游提前封口。
+- 读取文件摘要可能是没有 `data-path-label` 的原生按钮。按已验证的 read ToolRow/header 结构区分标题、摘要与操作，不要把全部按钮放进文字队列，也不要跳过全部可点击摘要。
 - 不把源码树中的旧 helper 文件、历史文案或旧配置字段当成当前功能入口；先沿 [客户端入口](../src/client/index.ts) 的实际引用检查。
 
 ## 提交与发版流程
