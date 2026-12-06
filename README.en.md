@@ -2,7 +2,7 @@
 
 Session-scoped progressive playback and optional smooth scrolling for DeepSeek Harness. The plugin reuses official chat renderers and controls presentation timing without changing backend tool execution.
 
-Current `test` candidate: **0.11.0-rebuild.30**. This revision preserves reasoning playback when the same source resumes after a seal and restores progressive playback for clickable read-file summaries. Completed-turn ordering, foreground wake recovery and incremental empty-seat layout fixes are retained. See the [release notes](docs/changes-0.11.0-rebuild.30.md).
+Current stable version: **0.12.0**, released from `main` with the verified changes from `test`. This version retains reasoning continuation, progressive read summaries, completed-turn ordering, foreground wake recovery and incremental empty-seat layout fixes. The configurable cadence clamp now supports up to 300 characters per frame. See the [release notes](docs/changes-0.12.0.md).
 
 [中文](README.md) · [Documentation index](docs/README.md) · [Source tree and architecture, Chinese](docs/architecture.md) · [Development and maintenance, Chinese](docs/maintenance.md) · [MIT license](LICENSE)
 
@@ -30,7 +30,7 @@ There is no guarantee of fixed FPS, zero layout cost or identical behavior on ev
 
 ## Install or upgrade
 
-This work does not publish to npm. To obtain this candidate, use a built local directory, an actual packed archive, or an installation source explicitly targeting this branch. Installing the npm package name alone does not guarantee this version.
+Stable installation packages are provided through GitHub Releases, with source on `main` and the corresponding version tag. This work does not publish to npm. Use the release archive, a built local directory, or an installation source explicitly targeting this version. Installing the npm package name alone does not guarantee this version.
 
 1. Open **Plugins → Add plugin** and provide the absolute path of the built plugin directory or another source supported by the manager.
 2. Follow the manager's application result for refresh/restart requirements.

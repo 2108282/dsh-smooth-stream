@@ -1,6 +1,6 @@
 # 开发与维护指南
 
-适用版本：`0.11.0-rebuild.30`。日常开关与调参见 [主说明](../README.md)，模块职责和完整源码树见 [架构指南](architecture.md)。
+适用版本：正式版 `0.12.0`。日常开关与调参见 [主说明](../README.md)，模块职责和完整源码树见 [架构指南](architecture.md)。
 
 ## 源码与安装包的区别
 
@@ -37,7 +37,7 @@ Git 仓库用于开发，包含源码、测试、基准、诊断脚本、旧复�
 - “恢复默认参数”实际选择调试默认值，不是生产默认值；两套参数见 [主说明](../README.md#调参怎么生效)。
 - 旧配置缺少 `debugTuningEnabled` 时，会按旧 `debugEnabled` 迁移以保留原有效状态。
 - 已移除的 `backgroundRecovery`、`foregroundRecoveryDelayMs`、`logarithmicFade` 字段被忽略，不会恢复旧功能。
-- 面板每帧字符范围为 1–16，Host 接口校验允许 1–24 整数；这两者不要误写成完全相同的范围。
+- 单帧微步长的面板范围与 Host 接口校验统一为 1–300 整数；生产默认仍为 4，调试默认仍为 16，扩展上限不会自动修改已保存值。
 
 ## 改什么功能，先找哪里
 
@@ -96,7 +96,7 @@ pnpm exec vitest run tests/session-playback.client.spec.tsx tests/entry-baseline
 3. 独立审查：检查作用范围、边界和用户操作流程。
 4. 安装到目标 profile 后的真实页面：确认版本、设置、console/插槽错误、滚动几何和录屏表现；这一步需要真实已连接界面或受支持的诊断通道。
 
-候选版的检查结果见 [rebuild.30 变更](changes-0.11.0-rebuild.30.md)。不要用另起模拟页面、旧动图或 jsdom 截图替代目标 WebView。
+正式版的验证与边界见 [0.12.0 变更](changes-0.12.0.md)，此前专项检查结果见 [rebuild.30 变更](changes-0.11.0-rebuild.30.md)。不要用另起模拟页面、旧动图或 jsdom 截图替代目标 WebView。
 
 ## 诊断和维护边界
 
