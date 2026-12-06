@@ -146,7 +146,7 @@ describe('smooth-stream host settings', () => {
     const persisted = readFileSync(host.settingsFile, 'utf8')
     for (const payload of [
       { debugTuningEnabled: 'true' },
-      ...[0, 25, 1.5, '5'].map(cadenceClamp => ({ tuning: { ...tuning, cadenceClamp } })),
+      ...[0, 301, 1.5, '5'].map(cadenceClamp => ({ tuning: { ...tuning, cadenceClamp } })),
     ]) {
       expect(await host.registration.handler(STREAM_SETTINGS_RPC.debugWrite, payload, signal(), peer))
         .toMatchObject({ ok: false, error: { code: 'settings-rejected' } })
@@ -158,6 +158,35 @@ describe('smooth-stream host settings', () => {
     expect(await host.registration.handler(STREAM_SETTINGS_RPC.debugRead, {}, signal(), peer))
       .toMatchObject({ ok: true, value: { debugTuningEnabled: false, tuning } })
     await host.fiber.dispose()
+  })
+
+  it('persists cadence up to 300 on both write routes and reloads the maximum', async () => {
+    const host = await mountHost(profileBaseUrl(`link:${process.cwd()}`))
+    const home = process.env.DSH_HOME as string
+    const call = (endpoint: string, payload: unknown) => host.registration.handler(endpoint, payload, signal(), peer)
+    for (const cadenceClamp of [1, 25, 300]) {
+      const tuning = { ...DEFAULT_STREAM_SETTINGS.debugTuning, cadenceClamp }
+      expect(await call(STREAM_SETTINGS_RPC.debugWrite, { tuning }))
+        .toMatchObject({ ok: true, value: { tuning: { cadenceClamp } } })
+      expect(await call(STREAM_SETTINGS_RPC.write, { debugTuning: tuning })).toMatchObject({ ok: true })
+      expect(JSON.parse(readFileSync(host.settingsFile, 'utf8')).debugTuning.cadenceClamp).toBe(cadenceClamp)
+    }
+    const persisted = readFileSync(host.settingsFile, 'utf8')
+    for (const cadenceClamp of [0, 301, 1.5, '300', null, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const tuning = { ...DEFAULT_STREAM_SETTINGS.debugTuning, cadenceClamp }
+      for (const [endpoint, payload] of [
+        [STREAM_SETTINGS_RPC.debugWrite, { tuning }],
+        [STREAM_SETTINGS_RPC.write, { debugTuning: tuning }],
+      ] as const) {
+        expect(await call(endpoint, payload)).toMatchObject({ ok: false, error: { code: 'settings-rejected' } })
+        expect(readFileSync(host.settingsFile, 'utf8')).toBe(persisted)
+      }
+    }
+    await host.fiber.dispose()
+    const reloaded = await mountHost(profileBaseUrl(`link:${process.cwd()}`), home)
+    expect(await reloaded.registration.handler(STREAM_SETTINGS_RPC.debugRead, {}, signal(), peer))
+      .toMatchObject({ ok: true, value: { tuning: { cadenceClamp: 300 } } })
+    await reloaded.fiber.dispose()
   })
 
   it('persists frame time limits, rejects invalid values on both write routes, and accepts legacy tuning', async () => {

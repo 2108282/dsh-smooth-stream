@@ -75,7 +75,7 @@ Enable the HUD to edit physical parameters. The **Apply saved physical tuning** 
 | `revealScale` | 0.25–2 | 1 | 0.95 |
 | `queuePressure` | 0–2 | 0.85 | 1.2 |
 | `maxRevealCps` | 120–1000 chars/s | 600 | 330 |
-| `cadenceClamp` | 1–16 chars/frame | 4 | 16 |
+| `cadenceClamp` | 1–300 chars/frame | 4 | 16 |
 | `maxFrameDeltaMs` | 16–1000 ms, integer | 120 | 120 |
 | `springStiffness` | 40–320 | 130 | 90 |
 | `springDamping` | 8–80 | 24 | 50 |

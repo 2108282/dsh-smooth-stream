@@ -212,6 +212,21 @@ describe('render diagnostics panel', () => {
     expect(face.save).toHaveBeenCalledOnce()
   })
 
+  it('allows cadence up to 300 through both controls and clamps larger input', () => {
+    const { face } = setup()
+    const number = screen.getByRole('spinbutton', { name: en.debugCadenceClamp }) as HTMLInputElement
+    const slider = screen.getByRole('slider', { name: en.debugCadenceClamp }) as HTMLInputElement
+    for (const control of [number, slider]) {
+      expect(control.min).toBe('1')
+      expect(control.max).toBe('300')
+      expect(control.step).toBe('1')
+      fireEvent.change(control, { target: { value: '300' } })
+      expect(face.edit).toHaveBeenLastCalledWith({ debugTuning: { ...DEFAULT_STREAM_DEBUG_TUNING, cadenceClamp: 300 } })
+    }
+    fireEvent.change(number, { target: { value: '301' } })
+    expect(face.edit).toHaveBeenLastCalledWith({ debugTuning: { ...DEFAULT_STREAM_DEBUG_TUNING, cadenceClamp: 300 } })
+  })
+
   it('edits the frame time limit through both controls and explains the character cap', () => {
     const { face, setState } = setup()
     const number = screen.getByRole('spinbutton', { name: en.debugMaxFrameDelta }) as HTMLInputElement

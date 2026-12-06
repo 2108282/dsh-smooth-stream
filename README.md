@@ -88,7 +88,7 @@ dsh plugin --profile web remove dsh-smooth-stream
 | 吐字倍率 / `revealScale` | 0.25–2 | 1 | 0.95 | 相对预设的播放速度倍率 |
 | 队列压力 / `queuePressure` | 0–2 | 0.85 | 1.2 | 积压对吐字速度的影响 |
 | 最大吐字速度 / `maxRevealCps` | 120–1000 字/秒 | 600 | 330 | 字符速度上限 |
-| 单帧微步长 / `cadenceClamp` | 1–16 字/帧 | 4 | 16 | 每帧最多显示的字符量 |
+| 单帧微步长 / `cadenceClamp` | 1–300 字/帧 | 4 | 16 | 每帧最多显示的字符量 |
 | 单帧时间上限 / `maxFrameDeltaMs` | 16–1000ms，整数 | 120 | 120 | 一帧可计入吐字预算的最长经过时间 |
 | 弹簧刚度 / `springStiffness` | 40–320 | 130 | 90 | 跟随运动响应 |
 | 弹簧阻尼 / `springDamping` | 8–80 | 24 | 50 | 跟随运动衰减 |
