@@ -1,7 +1,8 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { useLayoutEffect, useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { debugRuntime } from '../src/client/debugRuntime.ts'
+import { SessionPlayback } from '../src/client/sessionPlayback.ts'
 import { useConversationFollow } from '../src/client/teleprompterGlide.ts'
 import { DEFAULT_STREAM_DEBUG_TUNING } from '../src/settings.ts'
 
@@ -19,6 +20,7 @@ let now: number
 let nextFrame: number
 let frames: Map<number, FrameRequestCallback>
 let settled: number
+const playbacks: SessionPlayback[] = []
 const px = (value: string): number => [...value.matchAll(/(-?[\d.]+)px/g)]
   .reduce((sum, match) => sum + Number(match[1]), 0)
 
@@ -90,6 +92,71 @@ function shift(element: HTMLElement): number {
   return Number(/translate3d\(0(?:px)?,\s*(-?[\d.]+)px,\s*0(?:px)?\)/.exec(element.style.transform)?.[1] ?? 0)
 }
 
+interface EntranceModel {
+  port: HTMLElement
+  row: HTMLElement
+  base: number
+  viewport: number
+  measurable: boolean
+}
+
+function EntranceArm({ onSettled }: { onSettled?: (() => void) | undefined }) {
+  const root = useRef<HTMLDivElement>(null)
+  const speed = useRef(600)
+  // Atomic card entrances use measured native height and no predictive runway.
+  useConversationFollow(root, true, speed, undefined, false, true, () => { settled++; onSettled?.() })
+  return <div ref={root} data-native-card>Native card</div>
+}
+
+function EntranceSurface({ modelRef, entranceHeight, onSettled }: {
+  modelRef: { current: EntranceModel | null }
+  entranceHeight: number
+  onSettled?: (() => void) | undefined
+}) {
+  const root = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const port = root.current!
+    const flow = port.querySelector<HTMLElement>('[data-chat-flow]')!
+    const row = port.querySelector<HTMLElement>('[data-chat-anchor-key]')!
+    const card = port.querySelector<HTMLElement>('[data-native-card]')!
+    const status = port.querySelector<HTMLElement>('[data-chat-running]')!
+    const model: EntranceModel = { port, row, base: 800, viewport: 200, measurable: true }
+    modelRef.current = model
+    // Native message rows and status are separate paint surfaces. The 32px
+    // gap leaves real entrance room; a transcript wrapping its own status
+    // would report a zero safeShiftLimit and finish on the first frame.
+    const height = () => model.base + 32 + 20 + px(status.style.marginTop) + px(flow.style.paddingBottom)
+    let top = height() - model.viewport
+    Object.defineProperty(port, 'clientHeight', { configurable: true, get: () => model.measurable ? model.viewport : 0 })
+    Object.defineProperty(port, 'scrollHeight', { configurable: true, get: height })
+    Object.defineProperty(port, 'scrollTop', {
+      configurable: true,
+      get: () => Math.max(0, Math.min(top, height() - port.clientHeight)),
+      set: value => { top = Math.max(0, Math.min(Number(value), height() - port.clientHeight)) },
+    })
+    vi.spyOn(port, 'getBoundingClientRect').mockImplementation(() => ({ top: 0, bottom: port.clientHeight, height: port.clientHeight }) as DOMRect)
+    const rowRect = () => {
+      const bottom = model.base - port.scrollTop + shift(row)
+      return { top: bottom - entranceHeight, bottom, height: entranceHeight } as DOMRect
+    }
+    vi.spyOn(row, 'getBoundingClientRect').mockImplementation(rowRect)
+    vi.spyOn(card, 'getBoundingClientRect').mockImplementation(rowRect)
+    vi.spyOn(flow, 'getBoundingClientRect').mockImplementation(() => ({
+      top: -port.scrollTop, bottom: height() - port.scrollTop, height: height(),
+    }) as DOMRect)
+    vi.spyOn(status, 'getBoundingClientRect').mockImplementation(() => {
+      const top = model.base + 32 + px(status.style.marginTop) - port.scrollTop
+      return model.measurable ? { top, bottom: top + 20, height: 20 } as DOMRect : { top: 0, bottom: 0, height: 0 } as DOMRect
+    })
+  }, [modelRef, entranceHeight])
+  return <div ref={root} data-conversation-scroll>
+    <div data-chat-flow>
+      <div data-chat-anchor-key="card" data-chat-flow-kind="assistant"><EntranceArm onSettled={onSettled} /></div>
+      <div data-chat-running role="status">Working</div>
+    </div>
+  </div>
+}
+
 async function paint(count = 1, delta = 16) {
   for (let index = 0; index < count; index++) await act(async () => {
     now += delta
@@ -110,11 +177,11 @@ beforeEach(() => {
   frames = new Map()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
   vi.stubGlobal('performance', { now: () => now })
-  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+  vi.stubGlobal('requestAnimationFrame', vi.fn((callback: FrameRequestCallback) => {
     const id = ++nextFrame
     frames.set(id, callback)
     return id
-  })
+  }))
   vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id))
   debugRuntime.resetRuntime()
   debugRuntime.syncSettings({
@@ -124,6 +191,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  for (const playback of playbacks.splice(0)) playback.dispose()
   debugRuntime.resetRuntime()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -131,6 +199,115 @@ afterEach(() => {
 })
 
 describe('follow ownership boundary regressions', () => {
+  it.each([
+    ['dsha:foreground', 120], ['pageshow', 240], ['focus', 120], ['visibilitychange', 240],
+  ] as const)('recovers a discarded entrance frame on %s and releases the real playback queue', async (
+    event: 'dsha:foreground' | 'pageshow' | 'focus' | 'visibilitychange', entranceHeight: number,
+  ) => {
+    const playback = new SessionPlayback({ charsPerSecond: 600 })
+    playbacks.push(playback)
+    playback.upsert('card-and-reply', [
+      { id: 'card', order: [0], text: '', sealed: true, awaitPresentation: true },
+      { id: 'reply', order: [1], text: 'Text after the card.', sealed: true },
+    ], true)
+    const modelRef = { current: null as EntranceModel | null }
+    const view = render(<EntranceSurface modelRef={modelRef} entranceHeight={entranceHeight}
+      onSettled={() => { playback.acknowledgePresentation('card') }} />)
+    await paint()
+    expect(settled).toBe(0)
+    expect(shift(modelRef.current!.row)).toBeGreaterThan(0)
+    expect(playback.read('card')).toMatchObject({ entered: true, pending: true })
+    expect(playback.read('reply').entered).toBe(false)
+    expect(frames.size).toBe(1)
+    const discarded = [...frames.values()][0]!
+    frames.clear()
+    now += 60000
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const target = event === 'visibilitychange' ? document : window
+    await act(async () => {
+      for (let repeat = 0; repeat < 3; repeat++) target.dispatchEvent(new Event(event))
+    })
+    expect(settled).toBe(0)
+    expect(playback.read('card').pending).toBe(true)
+    expect(playback.read('reply').entered).toBe(false)
+    expect(frames.size).toBe(1)
+    const pending = [...frames.keys()]
+    const model = modelRef.current!
+    const position = model.port.scrollTop
+    await act(async () => { discarded(now + 16) })
+    expect([...frames.keys()]).toEqual(pending)
+    expect(model.port.scrollTop).toBe(position)
+    expect(settled).toBe(0)
+
+    await paint(180)
+    expect(settled).toBe(1)
+    expect(playback.read('card').pending).toBe(false)
+    expect(playback.read('reply')).toMatchObject({ text: 'Text after the card.', pending: false })
+    await act(async () => {
+      window.dispatchEvent(new Event('dsha:foreground'))
+      window.dispatchEvent(new Event('focus'))
+    })
+    await paint(20)
+    expect(settled).toBe(1)
+
+    const retired = [...frames.values()][0]!
+    view.unmount()
+    // Unmount may start a separate completion-settle clock. Drop it so this
+    // assertion asks only whether a retired active owner can be resurrected.
+    frames.clear()
+    const requestFrame = vi.mocked(requestAnimationFrame)
+    requestFrame.mockClear()
+    await act(async () => {
+      target.dispatchEvent(new Event(event))
+      window.dispatchEvent(new Event('dsha:foreground'))
+      discarded(now + 16)
+      retired(now + 16)
+    })
+    expect(requestFrame).not.toHaveBeenCalled()
+    expect(settled).toBe(1)
+  })
+
+  it('keeps a recovered entrance pending until temporarily unmeasured layout returns', async () => {
+    const modelRef = { current: null as EntranceModel | null }
+    render(<EntranceSurface modelRef={modelRef} entranceHeight={240} />)
+    await paint()
+    expect(settled).toBe(0)
+    const model = modelRef.current!
+    model.measurable = false
+    frames.clear()
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')))
+    expect(frames.size).toBe(0)
+    visibility.mockReturnValue('visible')
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')))
+    expect(frames.size).toBe(1)
+    await paint(30)
+    expect(settled).toBe(0)
+    model.measurable = true
+    await paint(180)
+    expect(settled).toBe(1)
+    expect(model.port.hasAttribute('data-follow-owned')).toBe(true)
+  })
+
+  it('does not reclaim reader-released follow when a discarded frame is recovered', async () => {
+    const modelRef = { current: null as EntranceModel | null }
+    render(<EntranceSurface modelRef={modelRef} entranceHeight={240} />)
+    await paint(2)
+    expect(settled).toBe(0)
+    const model = modelRef.current!
+    fireEvent.wheel(model.port, { deltaY: -80 })
+    expect(settled).toBe(1)
+    expect(model.port.hasAttribute('data-follow-owned')).toBe(false)
+    const readerTop = model.port.scrollTop
+    frames.clear()
+    model.base += 160
+    await lifecycle(false)
+    await paint(80)
+    expect(model.port.scrollTop).toBe(readerTop)
+    expect(model.port.hasAttribute('data-follow-owned')).toBe(false)
+    expect(settled).toBe(1)
+  })
+
   it('keeps the ordinary owner while layout is temporarily unmeasured', async () => {
     const modelRef = { current: null as Model | null }
     const view = render(<Surface modelRef={modelRef} active />)

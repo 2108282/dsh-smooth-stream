@@ -1689,6 +1689,8 @@ export function useConversationFollow(
     const owner = {}
     const generation = ++followGeneration
     let rafId = 0
+    let frameToken = 0
+    let disposed = false
     let last = performance.now()
     let following = true
     let primed = false
@@ -2229,9 +2231,17 @@ export function useConversationFollow(
       if (tail !== null) resize.observe(tail)
     }
 
+    const scheduleFrame = (): void => {
+      const token = ++frameToken
+      rafId = requestAnimationFrame(now => {
+        if (disposed || token !== frameToken) return
+        frame(now)
+      })
+    }
+
     const frame = (now: number) => {
       const frameStartedAt = performance.now()
-      rafId = requestAnimationFrame(frame)
+      scheduleFrame()
       // Every motion channel uses the ordinary frame cap. A stalled clock
       // advances one bounded interval without discarding the current motion.
       const elapsedMs = Math.min(FOLLOW_MAX_FRAME_MS, Math.max(0.001, now - last))
@@ -2650,14 +2660,42 @@ export function useConversationFollow(
       if (remainingEntranceLag <= FOLLOW_SETTLE_EPSILON_PX) finishEntrance()
     }
 
+    // WebView may discard a pending callback without releasing its handle.
+    // Resume this clock as well as the text clock: an unfinished card entrance
+    // still owns its presentation acknowledgement. Keep its geometry and let
+    // the next measured frame decide when the entrance has actually completed.
+    const wake = (): void => {
+      if (disposed) return
+      cancelAnimationFrame(rafId)
+      last = performance.now()
+      scheduleFrame()
+    }
+    const onVisibility = (): void => {
+      if (document.visibilityState !== 'hidden') wake()
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('dsha:foreground', wake)
+      window.addEventListener('pageshow', wake)
+      window.addEventListener('focus', wake)
+    }
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
+
     // Prime ownership and the final committed height in this layout phase.
     // A producer-complete text arm can mount and drain before the next RAF;
     // deferring this first pass would let it unmount unprimed after replacing
     // the previous owner, leaving a large final append at the old scrollTop.
     frame(performance.now())
     return () => {
+      disposed = true
+      frameToken++
+      cancelAnimationFrame(rafId)
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('dsha:foreground', wake)
+        window.removeEventListener('pageshow', wake)
+        window.removeEventListener('focus', wake)
+      }
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
       if (!controlScrollRef.current) {
-        cancelAnimationFrame(rafId)
         if (port !== null) followActivePorts.delete(port)
         unsubscribeCommit?.()
         resize?.disconnect()
@@ -2675,7 +2713,6 @@ export function useConversationFollow(
         releaseRevealScale()
         return
       }
-      cancelAnimationFrame(rafId)
       if (port !== null) followActivePorts.delete(port)
       unsubscribeCommit?.()
       if (interactTimer !== null) clearTimeout(interactTimer)
