@@ -440,11 +440,13 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
           continue
         }
         const oldText = oldBlock?.kind === block.kind ? oldBlock.text : undefined
-        if (oldText === undefined || !block.text.startsWith(oldText)) {
+        const finalReplacement = oldText !== undefined && !block.text.startsWith(oldText)
+          && order.sealedBlocks.has(index) && !oldOrder?.sealedBlocks.has(index)
+        if (!finalReplacement && (oldText === undefined || !block.text.startsWith(oldText))) {
           chunk({ type: 'block-start', index, blockType: block.kind }, 0)
           chunk({ type: block.kind === 'text' ? 'text-delta' : 'reasoning-delta', index,
             text: block.kind === 'reasoning' ? options.reasoningDelta?.(block.text) ?? block.text : block.text }, 0.0001)
-        } else if (oldText !== block.text) {
+        } else if (!finalReplacement && oldText !== block.text) {
           chunk({ type: block.kind === 'text' ? 'text-delta' : 'reasoning-delta', index, text: block.text.slice(oldText.length) }, 0.0001)
         }
         if (order.sealedBlocks.has(index) && (!oldOrder?.sealedBlocks.has(index) || oldText !== block.text)) {
@@ -2360,6 +2362,34 @@ describe('session playback injected into the official flow and keyed renderers',
       expect(root.textContent!.startsWith(prefix)).toBe(true)
       expect(root.textContent!.length).toBeGreaterThan(prefix.length)
     }
+  })
+
+  it.each([false, true])('preserves an automatic three-summary body at final newline correction (complete=%s)', async (complete: boolean) => {
+    const f = fixture({ expanded: false, settings: { thinkAutoExpand: true } })
+    const view = render(f.tree())
+    const final = '**First**\n\nfirst paragraph\n\n**Second**\n\nsecond paragraph\n\n**Third**\n\nthird paragraph'
+    const publish = async (value: string, sealed: boolean) => act(async () => {
+      f.set([assistant('assistant:1', '', { status: 'running', sealed: [sealed], blocks: [
+        { kind: 'reasoning', text: value },
+      ] })])
+      view.rerender(f.tree())
+    })
+    await publish(`${final}\n\n`, false)
+    if (complete) await until(() => text(view.container, 'assistant:1') === `${final}\n\n`)
+    else await paint(8)
+    const prefix = text(view.container, 'assistant:1')!
+    expect(prefix.length).toBeGreaterThan(0)
+    if (!complete) expect(prefix.length).toBeLessThan(final.length)
+    await publish(final, true)
+    expect(text(view.container, 'assistant:1')).toBe(complete ? final : prefix)
+    let previous = complete ? final : prefix
+    await until(() => text(view.container, 'assistant:1') === final, () => {
+      const current = text(view.container, 'assistant:1')!
+      expect(current.startsWith(previous)).toBe(true)
+      previous = current
+    })
+    await paint(8)
+    expect(text(view.container, 'assistant:1')).toBe(final)
   })
 
   it('hands an automatic body to native text after manual close and reopen without delaying the response', async () => {

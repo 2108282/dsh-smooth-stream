@@ -2,7 +2,7 @@
 
 Session-scoped progressive playback and optional smooth scrolling for DeepSeek Harness. The plugin reuses official chat renderers and controls presentation timing without changing backend tool execution.
 
-Current stable version: **0.12.0**, released from `main` with the verified changes from `test`. This version retains reasoning continuation, progressive read summaries, completed-turn ordering, foreground wake recovery and incremental empty-seat layout fixes. The configurable cadence clamp now supports up to 300 characters per frame. See the [release notes](docs/changes-0.12.0.md).
+Current source version: **0.12.2**, maintained on both `main` and `test`. Final reasoning snapshots that only remove trailing newlines now retain playback progress without replaying the body or skipping its unshown suffix. This version also includes the foreground card entrance recovery from 0.12.1. See the [release notes](docs/changes-0.12.2.md).
 
 [中文](README.md) · [Documentation index](docs/README.md) · [Source tree and architecture, Chinese](docs/architecture.md) · [Development and maintenance, Chinese](docs/maintenance.md) · [MIT license](LICENSE)
 

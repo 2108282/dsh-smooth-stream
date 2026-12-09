@@ -606,6 +606,13 @@ export class SessionPlayback {
       } else if (!unchangedText) {
         if (appended) {
           state.consumed = Math.min(state.consumed, previousPointLength)
+        } else if (state.generation !== undefined && !state.sealed && segment.sealed
+          && state.text.startsWith(segment.text)
+          && /^(?:\r?\n)+$/.test(state.text.slice(segment.text.length))) {
+          // Responses final snapshots omit the separator after the last summary.
+          // Preserve the shown prefix, but keep any unshown body in the queue.
+          state.consumed = Math.min(state.consumed, nextPoints.length)
+          state.displayText = state.entered ? nextPoints.slice(0, state.consumed).join('') : ''
         } else if (state.sealed && state.consumed >= previousPointLength) {
           // A replacement of completed history is adopted without replaying it.
           state.consumed = nextPoints.length

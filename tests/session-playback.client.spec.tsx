@@ -403,6 +403,56 @@ describe('SessionPlayback', () => {
     },
   )
 
+  it.each(['upsert', 'updateSegments', 'patch'] as const)(
+    'retains partial and complete progress when a final snapshot removes trailing newlines through %s', async (method: 'upsert' | 'updateSegments' | 'patch') => {
+      for (const ending of ['\n\n', '\r\n\r\n']) {
+        for (const complete of [false, true]) {
+          const playback = createPlayback()
+          const final = '😀first\n\nsecond\n\nthird'
+          const body = (text: string, sealed: boolean): PlaybackSegment => ({
+            ...segment('body', [1], text, sealed), generation: 'same-attempt',
+          })
+          const next = segment('next', [2], 'next')
+          playback.upsert('owner', [body(final + ending, false), next], true)
+          await settle()
+          paint(complete ? 100 : 2)
+          await settle()
+          const prefix = playback.read('body').text
+          expect(prefix).toBe(complete ? final + ending : '😀f')
+          const segments = [body(final, true), next]
+          if (method === 'patch') playback.patch('owner', segments, [], true)
+          else playback[method]('owner', segments, true)
+          expect(playback.readCurrent('body')).toEqual({
+            text: complete ? final : prefix, entered: true, pending: !complete,
+          })
+          await settle()
+          if (!complete) expect(playback.read('next').entered).toBe(false)
+          paint(100)
+          await settle()
+          expect(playback.read('body')).toEqual({ text: final, entered: true, pending: false })
+          expect(playback.read('next').text).toBe('next')
+        }
+      }
+    },
+  )
+
+  it.each(['generation', 'open', 'rewrite', 'spaces', 'unknown'] as const)(
+    'does not treat %s changes as a final newline correction', async (change: 'generation' | 'open' | 'rewrite' | 'spaces' | 'unknown') => {
+      const playback = createPlayback()
+      const original = change === 'spaces' ? '😀first  ' : '😀first\n\n'
+      const source = { ...segment('body', [1], original, false),
+        ...(change === 'unknown' ? {} : { generation: 'first' }) }
+      playback.upsert('owner', [source], true)
+      await settle()
+      paint(2)
+      await settle()
+      expect(playback.read('body').text).toBe('😀f')
+      playback.upsert('owner', [{ ...source, text: change === 'rewrite' ? '😀other' : '😀first',
+        sealed: change !== 'open', ...(change === 'generation' ? { generation: 'second' } : {}) }], true)
+      expect(playback.readCurrent('body').text).toBe('')
+    },
+  )
+
   it('enters empty sealed cards atomically and only when they reach the head', async () => {
     const playback = createPlayback()
     playback.upsert('owner', [
