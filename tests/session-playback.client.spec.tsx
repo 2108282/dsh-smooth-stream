@@ -639,6 +639,70 @@ describe('SessionPlayback', () => {
     expect(playback.read('unicode').text).toBe('😀x')
   })
 
+  it.each(['upsert', 'updateSegments', 'patch'] as const)(
+    'retains progress when a publication completes a surrogate pair through %s', async (method: 'upsert' | 'updateSegments' | 'patch') => {
+      for (const sealed of [false, true]) {
+        for (const generation of [undefined, 'same-attempt']) {
+          for (const consumed of [2, 4, 5]) {
+            const playback = createPlayback()
+            const body = { ...segment('unicode', [1], 'abcd\uD83D', sealed),
+              ...(generation === undefined ? {} : { generation }) }
+            const tail = segment('tail', [2], 'next')
+            playback.upsert('owner', [body], true)
+            await settle()
+            paint(consumed)
+            await settle()
+            expect(playback.read('unicode').text).toBe(body.text.slice(0, consumed))
+            const updated = [{ ...body, text: 'abcd😀xy', sealed: true }]
+            if (method === 'patch') playback.patch('owner', updated, [], true)
+            else playback[method]('owner', updated, true)
+            expect(playback.readCurrent('unicode')).toMatchObject({
+              text: consumed === 5 ? 'abcd😀' : body.text.slice(0, consumed), pending: true,
+            })
+            playback.upsert('successor', [tail], true)
+            expect(playback.read('tail').entered).toBe(false)
+            await settle()
+            paint(1)
+            await settle()
+            const points = Array.from('abcd😀xy')
+            expect(playback.read('unicode').text).toBe(points.slice(0, consumed + 1).join(''))
+            expect(playback.read('tail').entered).toBe(false)
+            paint(20)
+            await settle()
+            expect(playback.read('unicode')).toEqual({ text: 'abcd😀xy', entered: true, pending: false })
+            expect(playback.read('tail').text).toBe('next')
+          }
+        }
+      }
+    },
+  )
+
+  it('repairs a displayed surrogate when the completed pair has no new trailing point', async () => {
+    const playback = createPlayback()
+    const body = { ...segment('unicode', [1], 'abcd\uD83D', false), generation: 'attempt' }
+    playback.upsert('owner', [body], true)
+    await settle()
+    paint(5)
+    await settle()
+    expect(playback.read('unicode').text).toBe(body.text)
+    playback.upsert('owner', [{ ...body, text: 'abcd😀', sealed: true }], true)
+    expect(playback.readCurrent('unicode')).toEqual({ text: 'abcd😀', entered: true, pending: false })
+  })
+
+  it('still resets a completed surrogate append on a new generation or a real rewrite', async () => {
+    for (const retry of [false, true]) {
+      const playback = createPlayback()
+      const body = { ...segment('unicode', [1], 'abcd\uD83D', false), generation: 'first' }
+      playback.upsert('owner', [body], true)
+      await settle()
+      paint(4)
+      await settle()
+      playback.upsert('owner', [{ ...body, text: retry ? 'abcd😀xy' : 'ab🚀xy',
+        generation: retry ? 'second' : 'first', sealed: true }], true)
+      expect(playback.readCurrent('unicode').text).toBe('')
+    }
+  })
+
   it('shows static history immediately while later live segments start from empty', async () => {
     const playback = createPlayback()
     playback.upsert('history', [segment('old', [1], 'old')], false)

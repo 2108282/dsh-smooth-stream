@@ -1,4 +1,5 @@
 import type { SessionId } from '@deepseek-ai/dsh-client-connection/client'
+import { isFinalNewlineTrim } from './playbackText.ts'
 
 /** Only the borrowed, observable faces are needed; this helper never retains a Session. */
 interface SnapshotSource<T> {
@@ -438,7 +439,9 @@ class Baseline implements EntryBaseline {
         // Final snapshots can fill or replace unshown live text. Only a proven
         // frozen prefix is already displayed; a longer snapshot cannot extend it.
         if (!live) block.baseline = text
-        else if (!text.startsWith(block.baseline)) block.baseline = ''
+        else if (!text.startsWith(block.baseline)) {
+          block.baseline = isFinalNewlineTrim(block.baseline, text) ? text : ''
+        }
         block.pending = text.length > block.baseline.length ? [text.slice(block.baseline.length)] : []
       }
       block.live ||= live

@@ -1,4 +1,5 @@
 import { DEFAULT_STREAM_PRODUCTION_TUNING, DEFAULT_STREAM_DEBUG_TUNING, type StreamDebugTuning } from '../settings.ts'
+import { isFinalNewlineTrim } from './playbackText.ts'
 
 export interface PlaybackSegment {
   id: string
@@ -98,10 +99,8 @@ function isLowSurrogate(code: number): boolean {
 function appendPoints(points: string[], previousText: string, nextText: string): boolean {
   if (!nextText.startsWith(previousText)) return false
   const previousLast = previousText.charCodeAt(previousText.length - 1)
-  const nextAtBoundary = nextText.charCodeAt(previousText.length)
   // A stream chunk can split a surrogate pair across publications. Rebuild that
-  // rare boundary so a standalone high surrogate does not become a fake glyph.
-  if (isHighSurrogate(previousLast) && isLowSurrogate(nextAtBoundary)) return false
+  // boundary in place; completing the pair is still an append, not a rewrite.
   let suffixStart = previousText.length
   if (isHighSurrogate(previousLast)) {
     points.pop()
@@ -606,9 +605,15 @@ export class SessionPlayback {
       } else if (!unchangedText) {
         if (appended) {
           state.consumed = Math.min(state.consumed, previousPointLength)
+          if (state.entered && state.consumed === previousPointLength
+            && isHighSurrogate(state.text.charCodeAt(state.text.length - 1))
+            && isLowSurrogate(segment.text.charCodeAt(state.text.length))) {
+            // The last displayed standalone surrogate now belongs to a whole
+            // point. Repair that glyph without replaying the preceding text.
+            state.displayText = state.displayText.slice(0, -1) + nextPoints[previousPointLength - 1]!
+          }
         } else if (state.generation !== undefined && !state.sealed && segment.sealed
-          && state.text.startsWith(segment.text)
-          && /^(?:\r?\n)+$/.test(state.text.slice(segment.text.length))) {
+          && isFinalNewlineTrim(state.text, segment.text)) {
           // Responses final snapshots omit the separator after the last summary.
           // Preserve the shown prefix, but keep any unshown body in the queue.
           state.consumed = Math.min(state.consumed, nextPoints.length)

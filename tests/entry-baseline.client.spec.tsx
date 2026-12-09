@@ -5,6 +5,7 @@ import {
   createEntryBaseline, getFallbackEntryBaseline, installEntryBaselineSource,
   type EntryBaselineBinding, type EntryBaselineWindow, type EntryBlockSource,
 } from '../src/client/entryBaseline.ts'
+import { SessionPlayback } from '../src/client/sessionPlayback.ts'
 
 function observable<T>(initial: T) {
   let value = initial
@@ -21,9 +22,9 @@ function chunk(seq: number, type: string, text = '', index = 0, attemptId = 'att
   return { type: 'transient', event: { type: 'assistant/live-chunk', seq,
     data: { turn: 1, step: 0, attemptId, chunk: { type, text, index, blockType } } } }
 }
-function finalChunk(seq: number, text: string, kind = 'text'): Entry {
+function finalChunk(seq: number, text: string, kind = 'text', attemptId = 'attempt-a'): Entry {
   return { type: 'transient', event: { type: 'assistant/live-chunk', seq,
-    data: { turn: 1, step: 0, attemptId: 'attempt-a', chunk: { type: 'block-end', index: 0,
+    data: { turn: 1, step: 0, attemptId, chunk: { type: 'block-end', index: 0,
       block: { type: kind, text } } } } }
 }
 function source(blockSeq = 1, blockIndex = 0, attemptId = 'attempt-a'): EntryBlockSource {
@@ -257,6 +258,72 @@ describe('session entry baseline', () => {
       // A shorter stale publication is still a confirmed prefix, not a reset.
       expect(baseline.readBlock(source(), 'old')).toMatchObject({ initialText: 'old', animate: true })
       expect(baseline.readBlock(source(), 'old😀 final-only tail').initialText).toBe('old😀')
+    })
+
+    it.each(['\n\n', '\r\n\r\n'])('retains history when the first final packet trims %j, before or after a body read', (ending: string) => {
+      for (const readBeforeFinal of [false, true]) {
+        const historical = `body${ending}`
+        const { baseline, publish } = fixture('open', [
+          chunk(1, 'block-start', '', 0, 'attempt-a', kind), chunk(2, `${kind}-delta`, historical),
+        ])
+        if (readBeforeFinal) {
+          expect(baseline.readBlock(source(), historical)).toMatchObject({ initialText: historical, animate: false })
+        }
+        publish('append', [finalChunk(3, 'body', kind)])
+        const final = baseline.readBlock(source(), 'body')
+        expect(final).toMatchObject({ initialText: 'body', animate: true })
+        const requestFrame = vi.fn(() => 1)
+        const playback = new SessionPlayback({ requestFrame, cancelFrame: () => {} })
+        disposers.push(() => playback.dispose())
+        playback.upsert('owner', [{ id: 'body', order: [1], text: 'body', sealed: true,
+          generation: final.generation, baselineChars: Array.from(final.initialText).length }], final.animate)
+        expect(playback.readCurrent('body')).toEqual({ text: 'body', entered: true, pending: false })
+        expect(requestFrame).not.toHaveBeenCalled()
+        // A stale pre-final publication must neither restore the removed newlines
+        // nor erase the surviving historical prefix for the next live packet.
+        expect(baseline.readBlock(source(), historical)).toEqual(final)
+        publish('append', [chunk(4, `${kind}-delta`, '+live')])
+        expect(baseline.readBlock(source(), 'body+live')).toEqual(final)
+      }
+    })
+
+    it('does not promote a live suffix when the final snapshot trims its newlines', () => {
+      for (const ending of ['\n\n', '\r\n\r\n']) {
+        const { baseline, publish } = fixture('open', [
+          chunk(1, 'block-start', '', 0, 'attempt-a', kind), chunk(2, `${kind}-delta`, 'body'),
+        ])
+        publish('append', [chunk(3, `${kind}-delta`, ` live${ending}`)])
+        expect(baseline.readBlock(source(), `body live${ending}`).initialText).toBe('body')
+        publish('append', [finalChunk(4, 'body live', kind)])
+        expect(baseline.readBlock(source(), 'body live')).toMatchObject({ initialText: 'body', animate: true })
+      }
+    })
+
+    it('rejects final snapshots that remove body text, spaces, or a bare carriage return', () => {
+      for (const [historical, final] of [
+        ['body removed\n\n', 'body'],
+        ['body\n\n', 'copy'],
+        ['body \n', 'body'],
+        ['body\n \n', 'body'],
+        ['body\r', 'body'],
+        ['body\r\r\n', 'body'],
+      ] as const) {
+        const { baseline, publish } = fixture('open', [
+          chunk(1, 'block-start', '', 0, 'attempt-a', kind), chunk(2, `${kind}-delta`, historical),
+        ])
+        publish('append', [finalChunk(3, final, kind)])
+        expect(baseline.readBlock(source(), final)).toMatchObject({ initialText: '', animate: true })
+      }
+    })
+
+    it('does not borrow matching newline-trimmed history for a new attempt', () => {
+      const { baseline, publish } = fixture('open', [
+        chunk(1, 'block-start', '', 0, 'attempt-a', kind), chunk(2, `${kind}-delta`, 'body\n\n'),
+      ])
+      publish('append', [chunk(3, 'block-start', '', 0, 'attempt-b', kind),
+        chunk(4, `${kind}-delta`, 'body\n\n', 0, 'attempt-b')])
+      publish('append', [finalChunk(5, 'body', kind, 'attempt-b')])
+      expect(baseline.readBlock(source(3, 0, 'attempt-b'), 'body')).toMatchObject({ initialText: '', animate: true })
     })
 
     it.each(['old pending', 'old pending with a tail'])('does not borrow an unrelated same-source prefix from %j', (partial: string) => {
