@@ -2673,6 +2673,55 @@ describe('session playback injected into the official flow and keyed renderers',
     }
   })
 
+  it('hides only sealed ZWSP-only text blocks while retaining their sources and following answer', async () => {
+    const style = document.createElement('style')
+    style.textContent = readFileSync('src/client/SessionPlaybackAssistant.module.css', 'utf8')
+      .split('/* A null card renderer')[0]!
+      .replaceAll('.projectionAnchor', `.${projectionCss.projectionAnchor}`)
+    document.head.append(style)
+    const f = fixture({ officialMarkdown: true, nativeSeats: true })
+    const view = render(f.tree())
+    try {
+      const invisible = ' \n\u200B\t'
+      const answer = '已经清理并重新安装成功。\n\n保留正文内的零宽字符：前\u200B后 👩‍💻。'
+      const blocks: AssistantBlock[] = [
+        { kind: 'text', text: ' ' }, { kind: 'text', text: invisible }, { kind: 'text', text: answer },
+      ]
+      await act(async () => {
+        f.set([assistant('assistant:1', '', { status: 'running', sealed: [true, false], blocks: blocks.slice(0, 2) })])
+        view.rerender(f.tree())
+      })
+      const sourceId = JSON.stringify(['assistant:1', 'wire:1'])
+      await until(() => f.playback()!.playback.read(sourceId).text === invisible)
+      const anchor = view.container.querySelector('[data-session-playback-anchor]')!
+      const body = anchor.nextElementSibling!.firstElementChild!
+      const invisibleWrapper = body.children[1]!
+      expect(invisibleWrapper.querySelector('p')?.textContent).toContain('\u200B')
+
+      const original = assistant('assistant:1', '', { status: 'running', sealed: [true, true, true], blocks })
+      await act(async () => { f.set([original]); view.rerender(f.tree()) })
+      const answerId = JSON.stringify(['assistant:1', 'wire:2'])
+      await until(() => f.playback()!.playback.read(answerId).text === answer
+        && f.playback()!.playback.read(answerId).pending === false)
+      expect(Array.from(body.children)).toHaveLength(3)
+      expect(body.children[1]).toBe(invisibleWrapper)
+      expect(invisibleWrapper.matches(':empty')).toBe(true)
+      expect(getComputedStyle(invisibleWrapper).display).toBe('none')
+      expect([...body.querySelectorAll('p')].map(paragraph => paragraph.textContent))
+        .toEqual(answer.split('\n\n'))
+      expect(f.playback()!.playback.read(sourceId)).toMatchObject({ text: invisible, entered: true, pending: false })
+      expect(original).toHaveProperty('data.blocks', [
+        { kind: 'text', text: ' ' }, { kind: 'text', text: invisible }, { kind: 'text', text: answer },
+      ])
+      expect(f.seenNodes.at(-1)?.node.data.blocks).toEqual([
+        blocks[0], { kind: 'text', text: '' }, blocks[2],
+      ])
+    } finally {
+      view.unmount()
+      style.remove()
+    }
+  })
+
   it.each(['7px', 'normal', '10%'])('captures queued empty Assistant block placeholders and layout without capturing reply text (gap %s)', async (parentGap: string) => {
     const f = fixture({ markdown: true })
     const port = document.createElement('div')

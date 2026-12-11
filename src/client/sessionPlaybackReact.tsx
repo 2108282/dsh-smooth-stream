@@ -1018,7 +1018,11 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
     const collapsed = block.kind === 'reasoning' && (!scope.hasDisclosureState(id) || scope.reasoningCollapsed(id))
     const summaryText = block.kind === 'reasoning'
       ? reasoningPreviewProjection(summary?.text ?? '', block.text) : ''
-    const text = block.kind !== 'reasoning' ? visibleDisplay.text
+    // Plain whitespace already paints no Markdown; sealed ZWSP-only blocks
+    // need an empty projection too, while keeping their source and queue state.
+    const invisibleText = block.kind === 'text' && sealed[index] === true
+      && block.text.includes('\u200B') && /^[\s\u200B]*$/u.test(block.text)
+    const text = block.kind !== 'reasoning' ? invisibleText ? '' : visibleDisplay.text
       : collapsed ? summaryText
         : !autoBody ? block.text : visibleDisplay.text !== '' ? visibleDisplay.text
           : admitted ? `<signature>${id}</signature>\u200B` : ''
