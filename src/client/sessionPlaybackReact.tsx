@@ -404,6 +404,36 @@ function sealedBlocks(node: NonNullable<SourceNode>): readonly boolean[] {
   return alignStreamOrder(order, node.data.blocks, node.data.status).sealedBlocks
 }
 
+function invisibleSealedText(block: AssistantBlock, sealed: boolean | undefined): boolean {
+  return block.kind === 'text' && sealed === true
+    && block.text.includes('\u200B') && /^[\s\u200B]*$/u.test(block.text)
+}
+
+/** Display copies only: keep source blocks, indexes and native keyed children. */
+function staticDisplayBlocks(node: AssistantProps['node']): readonly AssistantBlock[] {
+  const sealed = sealedBlocks(node)
+  if (!node.data.blocks.some((block, index) => invisibleSealedText(block, sealed[index]))) return node.data.blocks
+  return node.data.blocks.map((block, index) => invisibleSealedText(block, sealed[index])
+    ? { ...block, text: '' } : block)
+}
+
+/** Cold history needs layout cleanup, but no playback ledger or observers. */
+function StaticPlaybackAssistant({ Inner, owner, active }: {
+  Inner: ComponentType<AssistantProps>; owner: AssistantProps; active: boolean
+}) {
+  const blocks = useMemo(() => active ? staticDisplayBlocks(owner.node) : owner.node.data.blocks,
+    [active, owner.node])
+  // Match the native shell policy: a marker alone must not turn a null
+  // tool-head-only renderer into a nonempty layout seat, even when disabled.
+  const hasShell = owner.node.data.status === 'running' || owner.node.data.status === 'interrupted'
+    || blocks.some(block => block.kind !== 'tool-call')
+  return createElement(Fragment, null,
+    hasShell ? createElement('template', { 'data-session-playback-anchor': '', className: active ? css.projectionAnchor : undefined }) : null,
+    createElement(Inner, blocks === owner.node.data.blocks ? owner : {
+      ...owner, node: { ...owner.node, data: { ...owner.node.data, blocks } },
+    }))
+}
+
 function PlaybackNodeSource({ flow, scope, nodeKey, groupPart, order, groupKey, managedKinds }: {
   flow: ChatFlowSlotProps; scope: PlaybackScope; nodeKey: string; groupPart?: string | undefined
   order: readonly number[]; groupKey?: string | undefined; managedKinds: ReadonlySet<string>
@@ -733,7 +763,9 @@ export function SessionPlaybackNode({ Inner, owner }: { Inner: ComponentType<any
     // An open tail may later acquire live suffixes. Preserve its native state
     // across that transition; settled historical rows never mount this owner.
     attached.current ||= live || node.data.status === 'running'
-    if (!attached.current) return createElement(Inner, owner)
+    if (!attached.current) return createElement(StaticPlaybackAssistant, {
+      Inner: Inner as ComponentType<AssistantProps>, owner: owner as unknown as AssistantProps, active: context.active,
+    })
     const admission = live ? playbackAdmission(context.scope, node, owner.groupPart) : { ids: [], liveIds: [] }
     const ownerKey = identity(node.key, owner.groupPart)
     return createElement(SessionPlaybackAssistant, { Inner: Inner as ComponentType<AssistantProps>,
@@ -891,8 +923,6 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
   useSyncExternalStore(subscribe, read, read)
   const diagnosticActive = useSyncExternalStore(subscribeDiagnostics, readDiagnosticActive, readDiagnosticActive)
   const isStatic = !scope.active || liveIds.length === 0
-  const hadProjection = useRef(false)
-  hadProjection.current ||= !isStatic
   const nativeEntered = useRef(false)
   const disclosureControls = isStatic ? EMPTY_SOURCE_IDS : node.data.blocks.flatMap((block, index) => {
     if (block.kind !== 'reasoning') return []
@@ -961,7 +991,7 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
       toggle: () => { takeOver(); disclosure.toggle() },
     }
   }, [officialDisclosure, ownerKey, scope, reasoningPending, reasoningShape, isStatic])
-  const projected: AssistantBlock[] = isStatic ? [...node.data.blocks] : []
+  const projected: AssistantBlock[] = isStatic ? [...(scope.active ? staticDisplayBlocks(node) : node.data.blocks)] : []
   const blockProbe: AssistantBlockProbe[] = []
   let pending = false
   let entered = node.data.status === 'interrupted'
@@ -1020,8 +1050,7 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
       ? reasoningPreviewProjection(summary?.text ?? '', block.text) : ''
     // Plain whitespace already paints no Markdown; sealed ZWSP-only blocks
     // need an empty projection too, while keeping their source and queue state.
-    const invisibleText = block.kind === 'text' && sealed[index] === true
-      && block.text.includes('\u200B') && /^[\s\u200B]*$/u.test(block.text)
+    const invisibleText = invisibleSealedText(block, sealed[index])
     const text = block.kind !== 'reasoning' ? invisibleText ? '' : visibleDisplay.text
       : collapsed ? summaryText
         : !autoBody ? block.text : visibleDisplay.text !== '' ? visibleDisplay.text
@@ -1145,7 +1174,7 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
   if (scope.active && !nativeEntered.current) return null
   const native = createElement(Inner, { ...owner, key: 'official', useDisclosure,
     ...(!isStatic && renderSlot !== undefined ? { renderSlot } : {}),
-    ...(!isStatic ? { node: { ...node, data: { ...node.data, blocks: projected,
+    ...(!isStatic || scope.active ? { node: { ...node, data: { ...node.data, blocks: projected,
       status: pending ? 'running' : node.data.status } } } : {}) })
   const follow = !isStatic && entered ? createElement(FollowHost, {
     key: 'follow', externalHost: true, resolveHost: resolveRoot, hostRef: root,
@@ -1154,7 +1183,7 @@ function SessionPlaybackAssistant({ Inner, owner, scope, ownerKey, liveIds }: {
   }) : null
   return createElement(Fragment, null,
     createElement('template', { key: 'anchor', ref: anchorRef, 'data-session-playback-anchor': '',
-      className: scope.active && hadProjection.current ? css.projectionAnchor : undefined }),
+      className: scope.active ? css.projectionAnchor : undefined }),
     native,
     follow,
   )

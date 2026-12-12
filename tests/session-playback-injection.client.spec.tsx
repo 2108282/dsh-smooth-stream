@@ -2722,6 +2722,204 @@ describe('session playback injected into the official flow and keyed renderers',
     }
   })
 
+  it('cleans cold settled history display copies without playback subscriptions or replacing native Markdown', async () => {
+    const style = document.createElement('style')
+    style.textContent = readFileSync('src/client/SessionPlaybackAssistant.module.css', 'utf8')
+      .split('/* A null card renderer')[0]!
+      .replaceAll('.projectionAnchor', `.${projectionCss.projectionAnchor}`)
+    document.head.append(style)
+    const f = fixture({ officialMarkdown: true, nativeSeats: true, expanded: false })
+    const invisible = ' \n\u200B\t'
+    const reasoning = 'Historical reasoning summary\nThe full reasoning can still be opened manually.'
+    const answer = '历史正文保留内嵌零宽字符：前\u200B后。'
+    const blocks: AssistantBlock[] = [
+      { kind: 'text', text: ' ' }, { kind: 'text', text: invisible },
+      { kind: 'reasoning', text: reasoning }, { kind: 'text', text: answer },
+    ]
+    const original = assistant('assistant:1', '', { status: 'settled', closed: true, blocks })
+    f.set([original], [entry(original.key)], 'replace')
+    const register = vi.spyOn(PlaybackScope.prototype, 'register')
+    const upsert = vi.spyOn(SessionPlayback.prototype, 'upsert')
+    const identities = vi.spyOn(PlaybackScope.prototype, 'blocks')
+    const follow = vi.spyOn(followHost, 'FollowHost')
+    const view = render(f.tree())
+    try {
+      const anchor = view.container.querySelector('[data-session-playback-anchor]')!
+      const native = anchor.nextElementSibling!
+      const body = native.firstElementChild!
+      const wrappers = Array.from(body.children)
+      expect(anchor.classList.contains(projectionCss.projectionAnchor!)).toBe(true)
+      expect(wrappers).toHaveLength(4)
+      expect(wrappers.slice(0, 2).map(element => element.matches(':empty'))).toEqual([true, true])
+      expect(wrappers.slice(0, 2).map(element => getComputedStyle(element).display)).toEqual(['none', 'none'])
+      expect(wrappers[3]!.querySelector('p')?.textContent).toBe(answer)
+      expect(f.seenNodes.at(-1)?.node.data.blocks).toEqual([
+        blocks[0], { kind: 'text', text: '' }, blocks[2], blocks[3],
+      ])
+      expect(f.seenNodes.at(-1)?.node).not.toBe(original)
+      expect(original).toHaveProperty('data.blocks', blocks)
+      expect(blocks[1]).toEqual({ kind: 'text', text: invisible })
+
+      const disclosure = wrappers[2]!.querySelector('[aria-expanded]')!
+      expect(disclosure.getAttribute('aria-expanded')).toBe('false')
+      fireEvent.click(disclosure)
+      expect(disclosure.getAttribute('aria-expanded')).toBe('true')
+      expect(wrappers[2]!.textContent).toContain(reasoning)
+      const scope = f.playback()!
+      const listeners = () => (scope.playback as unknown as { sourceListeners: Map<string, unknown> }).sourceListeners.size
+      expect(listeners()).toBe(0)
+      for (const enabled of [false, true]) {
+        await act(async () => { f.preferences.set({ ...f.preferences.getSnapshot(), enabled }) })
+        expect(view.container.querySelector('[data-session-playback-anchor]')).toBe(anchor)
+        expect(anchor.nextElementSibling).toBe(native)
+        expect(Array.from(body.children)).toEqual(wrappers)
+        expect(anchor.classList.contains(projectionCss.projectionAnchor!)).toBe(enabled)
+        expect(disclosure.getAttribute('aria-expanded')).toBe('true')
+        expect(wrappers[2]!.textContent).toContain(reasoning)
+        expect(wrappers[3]!.querySelector('p')?.textContent).toBe(answer)
+        expect(getComputedStyle(wrappers[0]!).display).toBe(enabled ? 'none' : 'block')
+        expect(getComputedStyle(wrappers[1]!).display).toBe(enabled ? 'none' : 'block')
+        expect(wrappers[1]!.matches(':empty')).toBe(enabled)
+        if (!enabled) {
+          expect(wrappers[1]!.querySelector('p')?.textContent).toContain('\u200B')
+          expect(f.seenNodes.at(-1)?.node).toBe(original)
+        }
+        expect(listeners()).toBe(0)
+      }
+      await paint(3)
+      expect(register).not.toHaveBeenCalled()
+      expect(upsert).not.toHaveBeenCalled()
+      expect(identities).not.toHaveBeenCalled()
+      expect(follow).not.toHaveBeenCalled()
+      expect(listeners()).toBe(0)
+      expect(f.mounts).toEqual([original.key])
+      expect(original).toHaveProperty('data.blocks', blocks)
+    } finally {
+      view.unmount()
+      style.remove()
+    }
+  })
+
+  it('marks a cold settled whitespace and ZWSP-only history seat as layout-empty', async () => {
+    const layout = layoutStyles()
+    const f = fixture({ officialMarkdown: true, nativeLayout: true })
+    const blocks: AssistantBlock[] = [
+      { kind: 'text', text: ' \n\t' }, { kind: 'text', text: '\u200B' }, { kind: 'text', text: ' \u200B\n\u200B' },
+    ]
+    const original = assistant('assistant:1', '', { closed: true, blocks })
+    f.set([original], [entry(original.key, 'response')], 'replace')
+    const view = render(f.tree())
+    const seat = view.container.querySelector('[data-seat]')!
+    const outer = seat.parentElement!
+    await until(() => outer.getAttribute('data-smooth-layout-item') === 'empty')
+    const anchor = seat.querySelector('[data-session-playback-anchor]')!
+    const native = anchor.nextElementSibling!
+    const wrappers = Array.from(native.firstElementChild!.children)
+    expect(wrappers).toHaveLength(3)
+    expect(wrappers.every(element => element.matches(':empty'))).toBe(true)
+    expect(seat.textContent).toBe('')
+    expect(seat.getAttribute('data-smooth-empty')).toBe('assistant')
+    expect(outer.getAttribute('data-smooth-empty')).toBe('assistant')
+    expect(layout.collapses(outer)).toBe(true)
+    expect(layout.spaces(outer)).toBe(false)
+    expect(layout.marginTop(outer)).toBe('0')
+    expect(original).toHaveProperty('data.blocks', blocks)
+    await act(async () => { f.preferences.set({ ...f.preferences.getSnapshot(), enabled: false }) })
+    expect(layout.collapses(outer)).toBe(false)
+    expect(seat.querySelector('[data-session-playback-anchor]')).toBe(anchor)
+    expect(anchor.nextElementSibling).toBe(native)
+    expect(Array.from(native.firstElementChild!.children)).toEqual(wrappers)
+    expect(seat.textContent).toContain('\u200B')
+    expect(view.container.querySelector('[data-smooth-layout], [data-smooth-layout-item], [data-smooth-empty]')).toBeNull()
+    await act(async () => { f.preferences.set({ ...f.preferences.getSnapshot(), enabled: true }) })
+    await until(() => outer.getAttribute('data-smooth-layout-item') === 'empty')
+    expect(seat.textContent).toBe('')
+    expect(layout.collapses(outer)).toBe(true)
+    expect(Array.from(native.firstElementChild!.children)).toEqual(wrappers)
+  })
+
+  it.each([
+    { label: 'no blocks', blocks: [] },
+    { label: 'tool heads only', blocks: [{ kind: 'tool-call', callId: 'call:1', name: 'tool', argsRaw: '{}' }] },
+  ])('preserves a null native cold settled history seat with $label', async ({ blocks }: { blocks: AssistantBlock[] }) => {
+    const layout = layoutStyles()
+    const f = fixture({ officialMarkdown: true, nativeLayout: true })
+    const original = assistant('assistant:1', '', { closed: true, blocks })
+    f.set([original], [entry(original.key, 'response')], 'replace')
+    const view = render(f.tree())
+    const seat = view.container.querySelector('[data-seat]')!
+    const outer = seat.parentElement!
+    await act(async () => {})
+    expect(outer.getAttribute('data-smooth-layout-item')).toBe('empty')
+    expect(seat.matches(':empty')).toBe(true)
+    expect(layout.collapses(outer)).toBe(true)
+    expect(layout.spaces(outer)).toBe(false)
+    expect(original).toHaveProperty('data.blocks', blocks)
+  })
+
+  it('cleans an attached live owner after it becomes static while preserving unsealed and embedded ZWSP', async () => {
+    const style = document.createElement('style')
+    style.textContent = readFileSync('src/client/SessionPlaybackAssistant.module.css', 'utf8')
+      .split('/* A null card renderer')[0]!
+      .replaceAll('.projectionAnchor', `.${projectionCss.projectionAnchor}`)
+    document.head.append(style)
+    const f = fixture({ officialMarkdown: true, nativeSeats: true })
+    const view = render(f.tree())
+    try {
+      const sealed = ' \u200B\n'
+      const unsealed = '\u200B '
+      const answer = '正文中前\u200B后的字符仍然保留。'
+      const blocks: AssistantBlock[] = [
+        { kind: 'text', text: sealed }, { kind: 'text', text: unsealed }, { kind: 'text', text: answer },
+      ]
+      const original = assistant('assistant:1', '', { status: 'running', sealed: [true, false, true], blocks })
+      await act(async () => { f.set([original]); view.rerender(f.tree()) })
+      const scope = f.playback()!
+      const unsealedId = JSON.stringify([original.key, 'wire:1'])
+      expect(scope.baseline.isLiveStep(1, 1)).toBe(true)
+      await until(() => scope.playback.read(unsealedId).text === unsealed)
+      const anchor = view.container.querySelector('[data-session-playback-anchor]')!
+      const native = anchor.nextElementSibling!
+      const body = native.firstElementChild!
+      const wrappers = Array.from(body.children)
+      expect(wrappers[0]!.matches(':empty')).toBe(true)
+      expect(wrappers[1]!.querySelector('p')?.textContent).toContain('\u200B')
+
+      await act(async () => { f.preferences.set({ ...f.preferences.getSnapshot(), enabled: false }) })
+      // Disabling freezes the event baseline, so re-enabling leaves this same
+      // attached SessionPlaybackAssistant on its liveIds.length === 0 branch.
+      expect(scope.active).toBe(false)
+      expect(scope.baseline.isLiveStep(1, 1)).toBe(false)
+      expect(f.seenNodes.at(-1)?.node).toBe(original)
+      expect(anchor.classList.contains(projectionCss.projectionAnchor!)).toBe(false)
+      expect(wrappers[0]!.querySelector('p')?.textContent).toContain('\u200B')
+      const identities = vi.spyOn(scope, 'blocks')
+      await act(async () => { f.preferences.set({ ...f.preferences.getSnapshot(), enabled: true }) })
+      expect(scope.active).toBe(true)
+      expect(scope.baseline.isLiveStep(1, 1)).toBe(false)
+      expect(scope.baseline.isAnimatedBlock({ turn: 1, step: 1, attemptId: `${original.key}:attempt:1`, blockIndex: 0, blockSeq: 100 })).toBe(false)
+      // The cold-history wrapper never asks for identities. This confirms the
+      // already-attached owner renders its static branch after re-enabling.
+      expect(identities).toHaveBeenCalledWith(original)
+      expect(view.container.querySelector('[data-session-playback-anchor]')).toBe(anchor)
+      expect(anchor.nextElementSibling).toBe(native)
+      expect(Array.from(body.children)).toEqual(wrappers)
+      expect(anchor.classList.contains(projectionCss.projectionAnchor!)).toBe(true)
+      expect(wrappers[0]!.matches(':empty')).toBe(true)
+      expect(getComputedStyle(wrappers[0]!).display).toBe('none')
+      expect(wrappers[1]!.querySelector('p')?.textContent).toContain('\u200B')
+      expect(getComputedStyle(wrappers[1]!).display).toBe('block')
+      expect(wrappers[2]!.querySelector('p')?.textContent).toBe(answer)
+      expect(f.seenNodes.at(-1)?.node.data.blocks).toEqual([{ kind: 'text', text: '' }, blocks[1], blocks[2]])
+      expect(original).toHaveProperty('data.blocks', blocks)
+      expect(blocks[0]).toEqual({ kind: 'text', text: sealed })
+      expect(f.mounts).toEqual([original.key])
+    } finally {
+      view.unmount()
+      style.remove()
+    }
+  })
+
   it.each(['7px', 'normal', '10%'])('captures queued empty Assistant block placeholders and layout without capturing reply text (gap %s)', async (parentGap: string) => {
     const f = fixture({ markdown: true })
     const port = document.createElement('div')

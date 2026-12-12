@@ -2,7 +2,7 @@
 
 Session-scoped progressive playback and optional smooth scrolling for DeepSeek Harness. The plugin reuses official chat renderers and controls presentation timing without changing backend tool execution.
 
-Current source version: **0.12.2**, maintained on both `main` and `test`. Final reasoning snapshots that only remove trailing newlines now retain playback progress without replaying the body or skipping its unshown suffix. This version also includes the foreground card entrance recovery from 0.12.1. See the [release notes](docs/changes-0.12.2.md).
+Current source version: **0.12.3**, maintained on both `main` and `test`. Sealed zero-width-only response cleanup now also covers reopened history and live-to-static transitions, removing empty Markdown layout seats while preserving source records, block order and native interactions. See the [release notes](docs/changes-0.12.3.md).
 
 [中文](README.md) · [Documentation index](docs/README.md) · [Source tree and architecture, Chinese](docs/architecture.md) · [Development and maintenance, Chinese](docs/maintenance.md) · [MIT license](LICENSE)
 
