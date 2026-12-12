@@ -2,7 +2,7 @@
 
 Session-scoped progressive playback and optional smooth scrolling for DeepSeek Harness. The plugin reuses official chat renderers and controls presentation timing without changing backend tool execution.
 
-Current source version: **0.12.3**, maintained on both `main` and `test`. Sealed zero-width-only response cleanup now also covers reopened history and live-to-static transitions, removing empty Markdown layout seats while preserving source records, block order and native interactions. See the [release notes](docs/changes-0.12.3.md).
+Current source version: **0.12.4**, maintained on both `main` and `test`. Consecutive tool cards now retain their ordering while late summaries are still pending: titles enter in order, visible summaries share the playback queue, and hidden content is excluded. See the [release notes](docs/changes-0.12.4.md).
 
 [中文](README.md) · [Documentation index](docs/README.md) · [Source tree and architecture, Chinese](docs/architecture.md) · [Development and maintenance, Chinese](docs/maintenance.md) · [MIT license](LICENSE)
 
@@ -18,6 +18,7 @@ Current source version: **0.12.3**, maintained on both `main` and `test`. Sealed
 | Reasoning disclosure | Live reasoning may open automatically; manual choices are respected, and queue completion does not force it closed |
 | Source continuation | Appends in the same generation preserve visible text after a seal reopens; actual retries still reset playback |
 | Read summaries | Native read titles appear immediately, visible file summaries stream in order, and hidden output is excluded; file actions and menus remain native |
+| Tool-card ordering | Titles appear intact when their card is admitted; visible summaries stream before successors. Empty summaries during preparation or execution do not complete a card, and title-only cards retain their queue position |
 | Optional follow | Smooth follow yields to the reader or host; disabling it leaves progressive text playback enabled |
 | Fast fold | Detaches process rows already hidden by the host; it does not choose when turns should fold |
 | Fast pipeline | Reversible instance-local optimization of compatible `animation-frame` publication paths |

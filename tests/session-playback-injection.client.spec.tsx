@@ -4,7 +4,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { DOMSelector } from '@asamuzakjp/dom-selector'
 import { transform, type Selector } from 'lightningcss'
-import { MarkdownDelegateProvider, MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
+import { DisclosureRow, MarkdownDelegateProvider, MarkdownText, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
   createElement, Fragment, memo, StrictMode, Suspense, useRef, useState, useSyncExternalStore,
   type ComponentType, type ReactElement, type ReactNode,
@@ -376,7 +376,7 @@ function entry(key: string, groupPart?: string): Entry {
 }
 
 /** Only the shipped Inner renderers are replaced; all admission, projection and clocks are real. */
-function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolean; markdown?: boolean; officialMarkdown?: boolean; officialRetry?: boolean; officialTurnTail?: boolean; officialGroup?: boolean; children?: boolean; cold?: boolean; nativeSeats?: boolean; nativeLayout?: boolean; groupSelectors?: boolean; managedKinds?: readonly string[]; settings?: Partial<StreamSettings>; reasoningDelta?: (text: string) => string } = {}) {
+function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolean; markdown?: boolean; officialMarkdown?: boolean; officialRetry?: boolean; officialTurnTail?: boolean; officialGroup?: boolean; nativeToolRows?: boolean; children?: boolean; cold?: boolean; nativeSeats?: boolean; nativeLayout?: boolean; groupSelectors?: boolean; managedKinds?: readonly string[]; settings?: Partial<StreamSettings>; reasoningDelta?: (text: string) => string } = {}) {
   const source = cell(new Map<string, SourceNode>())
   let sessionId = 'single-clock-session'
   type WireEntry = EntryBaselineWindow['entries'][number]
@@ -545,6 +545,21 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
     if (options.officialTurnTail && (node.kind as string) === 'turn-tail') return createElement(TurnTailNodeView, {
       ...props, useChat, useAccess: () => false, usePerformanceUsage: (select: (mode: string) => unknown) => select('compact'),
     })
+    if (options.nativeToolRows && (node.kind as string) === 'tool-call') {
+      const root = (node.data as unknown as { root: { name: string; text: string; title: string; phase?: string } }).root
+      const summary = createElement(TextShimmer, null, root.text)
+      return createElement('aside', { 'data-node': node.key },
+        createElement('div', { 'data-inspect-scope': '', 'data-tool': root.name, 'data-variant': root.name === 'read' ? 'read' : 'others' },
+          createElement(DisclosureRow, {
+            icon: null, title: root.title, open: false, running: root.phase !== undefined,
+            expandable: true, expandOnRowClick: true, onToggle: () => {},
+            collapsedContent: root.text === '' ? null : root.name === 'read'
+              ? createElement('button', { 'data-tool-summary': '' }, summary)
+              : createElement('span', { 'data-tool-summary': '' }, summary),
+            children: createElement('pre', null, 'unmounted tool output'),
+          }),
+          createElement('pre', { hidden: true }, 'hidden tool output')))
+    }
     if (node.kind !== 'assistant-step') return createElement('aside', { 'data-node': node.key },
       createElement('svg', { 'data-card-icon': node.key }),
       createElement('header', null, (node.data as { root?: { text?: string } }).root?.text ?? `complete ${node.key}`),
@@ -1530,6 +1545,89 @@ describe('session playback injected into the official flow and keyed renderers',
     expect(f.playback()?.active).toBe(false)
     expect(register).not.toHaveBeenCalled()
     expect(upsert).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { strict: false, controlScroll: false }, { strict: true, controlScroll: false },
+    { strict: false, controlScroll: true }, { strict: true, controlScroll: true },
+  ])('serializes preparing tool titles and late visible summaries, including title-only cards ($strict/$controlScroll)', async ({ strict, controlScroll }: { strict: boolean; controlScroll: boolean }) => {
+    const f = fixture({ strict, nativeToolRows: true, settings: { controlScroll } })
+    const view = render(f.tree())
+    const names = ['job_output', 'job_output', 'grep', 'read', 'grep']
+    const titles = ['读取任务输出', '读取任务输出', '搜索文件内容', '读取', '搜索文件内容']
+    const summaries = ['bash:first · completed', 'bash:second · completed', 'class ConversationBinding|publish', '/usr/local/lib/long/source.ts', '']
+    const cards = names.map((name, index) => {
+      const card = tool(`tool:${index + 1}`)
+      return { ...card,
+        location: { kind: 'step', turn: { turn: 1, status: 'open' }, step: { turn: 1, step: 1, status: 'open' } },
+        data: { root: { callId: card.key, name, title: titles[index], phase: 'preparing', text: '' } } } as unknown as SourceNode
+    })
+    const publish = async () => act(async () => { f.set([...cards, assistant('assistant:6', 'response after every tool')]); view.rerender(f.tree()) })
+    const summary = (key: string) => row(view.container, key)?.querySelector('[data-tool-summary]')?.textContent ?? ''
+    await publish()
+    expect(row(view.container, cards[0]!.key)?.querySelector('[data-disclosure-row]')?.textContent).toBe(titles[0])
+    await paint(8)
+    expect(cards.slice(1).map(card => row(view.container, card.key))).toEqual([null, null, null, null])
+    expect(row(view.container, 'assistant:6')).toBeNull()
+    // Dispatch fills the summaries, but execution and the final job status can still be pending.
+    for (let index = 0; index < cards.length; index++) {
+      const card = cards[index]!
+      cards[index] = { ...card, data: { root: { ...(card.data as unknown as { root: object }).root,
+        phase: 'start', text: index === 0 ? 'bash:first · running' : summaries[index] } } } as unknown as SourceNode
+    }
+    await publish()
+    await until(() => summary(cards[0]!.key) === 'bash:first · running')
+    expect(cards.slice(1).every(card => row(view.container, card.key) === null)).toBe(true)
+    for (let index = 0; index < cards.length; index++) {
+      const card = cards[index]!
+      const { phase: _phase, ...root } = (card.data as unknown as { root: { phase: string; name: string; text: string; title: string } }).root
+      cards[index] = { ...card, data: { root: { ...root, kind: 'tool-result', text: summaries[index] } } } as unknown as SourceNode
+    }
+    // All parallel tools settle together. Their visible summaries must still drain one at a time.
+    await publish()
+    let partial = false
+    await until(() => text(view.container, 'assistant:6') === 'response after every tool', () => {
+      for (let index = 0; index < cards.length; index++) {
+        const key = cards[index]!.key
+        if (row(view.container, key) === null) continue
+        expect(row(view.container, key)?.querySelector('[data-disclosure-row]')?.textContent?.startsWith(titles[index]!)).toBe(true)
+        for (let prior = 0; prior < index; prior++) expect(summary(cards[prior]!.key)).toBe(summaries[prior])
+        const visible = summary(key)
+        partial ||= visible.length > 0 && visible.length < summaries[index]!.length
+        expect(row(view.container, key)?.querySelector('pre[hidden]')?.textContent).toBe('hidden tool output')
+        expect(row(view.container, key)?.querySelectorAll('pre')).toHaveLength(1)
+      }
+      if (row(view.container, 'assistant:6')) expect(cards.every((card, index) => summary(card.key) === summaries[index])).toBe(true)
+    })
+    expect(partial).toBe(true)
+    expect(f.mounts.filter(key => key.startsWith('tool:'))).toEqual(cards.flatMap(card => strict ? [card.key, card.key] : [card.key]))
+  })
+
+  it.each(['step', 'turn', 'hidden', 'folded', 'disabled', 'interrupted'] as const)('releases a title-only preparing tool when %s ends its visible playback', async (ending: 'step' | 'turn' | 'hidden' | 'folded' | 'disabled' | 'interrupted') => {
+    const f = fixture({ nativeToolRows: true })
+    const view = render(f.tree())
+    const card = { ...tool('tool:1'), visibility: 'visible',
+      location: { kind: 'step', turn: { turn: 1, status: 'open' }, step: { turn: 1, step: 1, status: 'open' } },
+      data: { root: { name: 'grep', title: '搜索文件内容', text: '', phase: 'preparing' } },
+    } as unknown as SourceNode
+    const next = assistant('assistant:2', 'response after an empty tool')
+    await act(async () => { f.set([card, next]); view.rerender(f.tree()) })
+    await paint(4)
+    expect(row(view.container, card.key)?.querySelector('[data-disclosure-row]')?.textContent).toBe('搜索文件内容')
+    expect(row(view.container, next.key)).toBeNull()
+    await act(async () => {
+      if (ending === 'disabled') f.preferences.set({ ...f.preferences.getSnapshot(), enabled: false })
+      else if (ending === 'folded') f.playback()!.setFlag(`hidden:${JSON.stringify([card.key, ''])}`, 'test-fold', true)
+      else f.set([{ ...card,
+        ...(ending === 'hidden' ? { visibility: 'hidden' } : {}),
+        location: { kind: 'step',
+          step: { turn: 1, step: 1, status: ending === 'step' ? 'closed' : 'open' },
+          turn: { turn: 1, status: ending === 'turn' || ending === 'interrupted' ? 'closed' : 'open',
+            ...(ending === 'interrupted' ? { end: { data: { reason: { kind: 'aborted' } } } } : {}) },
+        },
+      } as unknown as SourceNode, next])
+    })
+    await until(() => text(view.container, next.key) === 'response after an empty tool')
   })
 
   it('keeps live atomic payload updates behind the native presentation and DOM text barriers without re-registering', async () => {

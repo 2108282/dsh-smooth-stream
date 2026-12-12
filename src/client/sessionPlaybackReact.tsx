@@ -72,12 +72,23 @@ function terminalReason(node: SourceNode | undefined): string | undefined {
 function sourceEventSeq(node: SourceNode): number {
   return node.kind === 'turn-tail' ? node.data.seq : node.anchorSeq
 }
+/** A tool can acquire or replace its visible summary until its result arrives. */
+function atomicSealed(node: SourceNode): boolean {
+  if (node.kind !== 'tool-call') return true
+  const location = node.location
+  if (node.visibility === 'hidden'
+    || ((location.kind === 'step' || location.kind === 'turn') && location.turn.status === 'closed')
+    || (location.kind === 'step' && location.step.status === 'closed')) return true
+  const root = node.data.root
+  return !('phase' in root && (root.phase === 'preparing' || root.phase === 'start'))
+}
 function sameAtomicSource(left: SourceNode | undefined, right: SourceNode | undefined): boolean {
   if (left === right) return true
   if (left === undefined || right === undefined || left.kind === 'assistant-step' || right.kind === 'assistant-step') return false
   const a = left.location
   const b = right.location
   return left.key === right.key && left.kind === right.kind && left.anchorSeq === right.anchorSeq
+    && atomicSealed(left) === atomicSealed(right)
     && terminalReason(left) === terminalReason(right) && a.kind === b.kind
     && (a.kind !== 'step' || (b.kind === 'step' && a.step.turn === b.step.turn && a.step.step === b.step.step))
 }
@@ -481,9 +492,16 @@ function RegisteredPlaybackNodeSource({ scope, nodeKey, groupPart, order, groupK
     if (node === undefined || !managedKinds.has(node.kind)) return []
     if (node.kind !== 'assistant-step') {
       const live = scope.baseline.isLiveSeq(sourceEventSeq(node))
-      return [{ id: segmentId(nodeKey, -1), order: [node.anchorSeq, ...order, 0],
+      const entry: SourceSegment = { id: segmentId(nodeKey, -1), order: [node.anchorSeq, ...order, 0],
         text: '', sealed: true, hidden, live, ...(live ? {} : { baselineChars: 0 }),
-        awaitPresentation: live }]
+        awaitPresentation: live }
+      if (node.kind !== 'tool-call') return [entry]
+      // The title's entrance only releases this card's DOM text (order 1).
+      // Hold successors behind that text until the tool result has committed;
+      // preparing/running cards may still receive their first or final summary.
+      return [entry, { id: `${entry.id}:settled`, order: [node.anchorSeq, ...order, 2],
+        text: '', sealed: hidden || atomicSealed(node), hidden, live,
+        ...(live ? {} : { baselineChars: 0 }) }]
     }
     const sealed = sealedBlocks(node)
     const identities = scope.blocks(node)
