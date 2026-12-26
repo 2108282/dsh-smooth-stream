@@ -1,6 +1,6 @@
 {
   "name": "dsh-smooth-stream",
-  "version": "0.12.4",
+  "version": "0.12.5",
   "description": "Fluid streaming rendering and silky scrolling for DeepSeek Harness replies, including Markdown, code blocks, tables, and tool results.",
   "license": "MIT",
   "type": "module",
@@ -95,6 +95,7 @@
     "docs/changes-0.12.2.md",
     "docs/changes-0.12.3.md",
     "docs/changes-0.12.4.md",
+    "docs/changes-0.12.5.md",
     "LICENSE"
   ],
   "dsh": {
@@ -123,6 +124,7 @@
     "stress:120fps": "node scripts/stress-test-120fps.mjs",
     "test:rebound": "node scripts/verify-y-rebound.mjs",
     "test": "vitest run",
+    "test:layout": "node scripts/verify-host-layout.mjs",
     "typecheck": "tsc -p tsconfig.json --pretty false",
     "test:smooth": "node scripts/verify-y-rebound.mjs && node scripts/probe-tailbob.mjs 1200 20 && node scripts/verify-overflow.mjs --runs 3",
     "probe:overlap": "node scripts/probe-overlap.mjs",

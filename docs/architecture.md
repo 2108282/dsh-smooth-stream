@@ -274,6 +274,7 @@ wire index 可能稀疏，不能直接当作 `node.data.blocks` 下标。`alignS
 3. **顶层 Flow**：连接层在真实 Flow 上绑定布局控制器，以 `data-smooth-layout-item` 缓存节点是否参与间距，以 `data-smooth-empty` 识别两类保留空壳。仅在结构空态变化时写回标记，CSS 不再用祖先 `:has(...)` 反复推导内部 Markdown 结构；沿用 `--dsh-chat-flow-gap`，保留加载更早历史控件后的首行间距。
 4. **相邻行特殊间距**：空 response/command/context/retry 不应让下一行误继承 response/process 等分支的额外间距，同时保留后继行自己的原生策略。
 5. **过程分组内部**：分组内容有自己的 flex 列，顶层规则不会自动覆盖它。当前规则在本播放 Flow 内，对 `[data-step-process-content]` 的有效成员重新计算 sibling margin，避免大量排队 Seat 每个叠加一段空白，把 running 状态越推越远。
+6. **DSH 0.4.0-alpha.2**：尊重行上的 `data-chat-empty`，标记存在时不跟踪该行内部的空态依赖，移除时重新读取当前内容。追加批次标记同时识别行本身和旧版直接气泡。Flow 共用一个结构观察器，以白名单追踪这两个原生属性及 `data-slot`，只为需要跟踪 class 或直接文本的行建立额外观察。插件不会写入原生标记。
 
 布局控制器的浅层判定有意依赖当前原生 DOM 标记和结构，不能用 `textContent.trim()` 判断空态。初次扫描 Flow 后，新增分组只在新增子树内发现；移除通过已跟踪的祖先索引清理，浅层结构按受影响的行去重重判。普通深层正文的字符追加不触发布局观察器；直接文本节点由空变非空等会影响 `:empty` 的边界，及 slot、steering、投影 class 的原位变化由窄观察补足。新增非空子树仍需检查其中是否有分组，这不等于每次扫描既有历史。禁用或卸载时清理插件标记，并保留原生节点与样式。升级 DSH 后若结构改变，应复核真实 slot/Seat/Markdown 层级及回归测试，不能只继续提高 CSS 优先级。此优化减少的是插件的结构推导依赖，不代表已测得真实 WebView 帧率收益。
 

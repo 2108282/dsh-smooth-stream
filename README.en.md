@@ -2,7 +2,7 @@
 
 Session-scoped progressive playback and optional smooth scrolling for DeepSeek Harness. The plugin reuses official chat renderers and controls presentation timing without changing backend tool execution.
 
-Current source version: **0.12.4**, maintained on both `main` and `test`. Consecutive tool cards now retain their ordering while late summaries are still pending: titles enter in order, visible summaries share the playback queue, and hidden content is excluded. See the [release notes](docs/changes-0.12.4.md).
+Current source version: **0.12.5**. Supports DSH 0.4.0-alpha.2 steering and empty-row markers, retains legacy bubble detection and reduces per-row observation. See the [release notes](docs/changes-0.12.5.md).
 
 [中文](README.md) · [Documentation index](docs/README.md) · [Source tree and architecture, Chinese](docs/architecture.md) · [Development and maintenance, Chinese](docs/maintenance.md) · [MIT license](LICENSE)
 
@@ -117,9 +117,9 @@ The [architecture guide](docs/architecture.md) maps these steps to source files.
 
 ## Compatibility and verification
 
-- Manifest range: DSH `>=0.2.3-alpha.3 <0.3.0`. Sources and tests currently target the `0.2.3-alpha.3` contracts; the range does not mean every future build has been tested.
+- The [manifest](package.json) includes `0.4.0-alpha.2` under DSH's prerelease-aware check, but not stable `0.4.0`. The locked test dependencies target `0.2.3-alpha.3`; host layout is tested separately.
 - Node.js: `^24.22.3 || >=26.13.1`; use the pnpm version declared in the [manifest](package.json).
-- See the [release notes](docs/changes-0.11.0-rebuild.29.md) for this candidate's verification results.
+- See the [release notes](docs/changes-0.12.5.md) for this candidate's verification results.
 - jsdom structure, selector and lifecycle assertions do not establish real-browser pixel layout or frame-rate gains. The incremental empty-state change still needs visual verification in the actual WebView.
 - Historical demos, site pages and old benchmark claims do not establish the current candidate's visual behavior.
 

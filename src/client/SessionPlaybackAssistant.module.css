@@ -22,6 +22,11 @@
   margin-bottom: 0;
 }
 
+/* alpha.2 assigns a default margin even to a seat without a slot child. */
+.flowScope[data-smooth-layout] > [data-smooth-layout-item="empty"]:empty {
+  margin-top: 0;
+}
+
 /* Keep hidden/search surfaces and sibling spacing in CSS, while structural
    emptiness is a transition-only marker. The scoped sibling reset outranks
    the native A ~ B rule (12 attribute/class units versus 11); the older-history
@@ -54,10 +59,10 @@
    gap to the following row, even though its empty predecessor is collapsed.
    Preserve the following row's own response/question/process/status policy. */
 .flowScope[data-slot="conversation.chat.flow"][data-smooth-layout]:not([hidden])
-  > [data-chat-group-part="response"][data-smooth-empty="assistant"]
-  + :not([hidden]):not([data-chat-group-part="response"]):not([data-chat-flow-kind="question-reply"]):not([data-chat-flow-kind="turn-process"]):not([data-chat-running]):not([data-submission-echo]):not([data-pending-steering]):not([data-smooth-steering]),
+  > [data-chat-group-part="response"][data-smooth-layout-item="empty"]
+  + :not([hidden]):not([data-chat-group-part="response"]):not([data-chat-flow-kind="question-reply"]):not([data-chat-flow-kind="turn-process"]):not([data-chat-running]):not([data-submission-echo]):not([data-pending-steering]):not([data-chat-steering-batch]):not([data-smooth-steering]),
 .flowScope[data-slot="conversation.chat.flow"][data-smooth-layout]:not([hidden])
-  > :is([data-chat-flow-kind="command"], [data-chat-flow-kind="context"], [data-chat-flow-kind="model-retry"])[data-smooth-empty="atomic"]
+  > :is([data-chat-flow-kind="command"], [data-chat-flow-kind="context"], [data-chat-flow-kind="model-retry"])[data-smooth-layout-item="empty"]
   + [data-chat-flow-kind="user"] {
   --dsh-chat-flow-gap: initial;
 }

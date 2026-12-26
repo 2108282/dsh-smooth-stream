@@ -231,6 +231,93 @@ describe('observePlaybackLayout', () => {
     expect(reads).not.toHaveBeenCalled()
   })
 
+  it('keeps the steering batch boundary on either side of the alpha.2 seat migration', async () => {
+    const { flow, dispose } = start('<article data-chat-flow-kind="steering" data-chat-steering-batch="start">'
+      + '<div data-slot="conversation.chat.node"><div><span></span></div></div></article>')
+    const seat = flow.firstElementChild!
+    const bubble = seat.firstElementChild!.firstElementChild!
+    expect(seat.hasAttribute('data-smooth-steering')).toBe(true)
+    bubble.setAttribute('data-chat-steering-batch', 'start')
+    seat.removeAttribute('data-chat-steering-batch')
+    await flush()
+    expect(seat.hasAttribute('data-smooth-steering')).toBe(true)
+    bubble.removeAttribute('data-chat-steering-batch')
+    bubble.firstElementChild!.setAttribute('data-chat-steering-batch', 'start')
+    await flush()
+    expect(seat.hasAttribute('data-smooth-steering')).toBe(false)
+    seat.setAttribute('data-chat-steering-batch', 'start')
+    await flush()
+    expect(seat.hasAttribute('data-smooth-steering')).toBe(true)
+    dispose()
+    expect(seat.hasAttribute('data-smooth-steering')).toBe(false)
+    expect(seat.getAttribute('data-chat-steering-batch')).toBe('start')
+  })
+
+  it('honours native empty seats until the mark is removed, then rechecks their current slot', async () => {
+    const { flow, dispose } = start('<article data-chat-flow-kind="turn-process" data-chat-empty="true">'
+      + '<div data-slot="conversation.chat.node"><span>not yet admitted</span></div></article>' + atomic())
+    const seat = flow.firstElementChild!
+    const tool = flow.lastElementChild!
+    const slot = tool.firstElementChild!
+    expect(seat.getAttribute('data-smooth-layout-item')).toBe('empty')
+    expect(slot.getAttribute('data-smooth-empty')).toBe('atomic')
+    tool.setAttribute('data-chat-empty', '')
+    seat.removeAttribute('data-chat-empty')
+    await flush()
+    expect(seat.getAttribute('data-smooth-layout-item')).toBe('content')
+    expect(slot.hasAttribute('data-smooth-empty')).toBe(false)
+    const reads = vi.spyOn(tool, 'children', 'get')
+    slot.firstElementChild!.textContent = 'result arrived while empty'
+    await flush()
+    expect(reads).not.toHaveBeenCalled()
+    expect(tool.getAttribute('data-smooth-layout-item')).toBe('empty')
+    tool.removeAttribute('data-chat-empty')
+    await flush()
+    expect(tool.getAttribute('data-smooth-layout-item')).toBe('content')
+    slot.firstElementChild!.replaceChildren()
+    await flush()
+    expect(slot.getAttribute('data-smooth-empty')).toBe('atomic')
+    seat.setAttribute('data-chat-empty', 'true')
+    await flush()
+    dispose()
+    expect(seat.getAttribute('data-chat-empty')).toBe('true')
+    expect(seat.hasAttribute('data-smooth-layout-item')).toBe(false)
+  })
+
+  it('ignores nested slot and seat markers inside rendered content', async () => {
+    const { flow } = start(assistant('<div><p><span>tool output</span></p></div>'))
+    const seat = flow.firstElementChild!
+    const nested = seat.querySelector('p')!
+    const reads = vi.spyOn(seat, 'children', 'get')
+    nested.setAttribute('data-slot', 'conversation.chat.node')
+    nested.setAttribute('data-chat-empty', 'true')
+    nested.firstElementChild!.setAttribute('data-chat-steering-batch', 'start')
+    await flush()
+    expect(reads).not.toHaveBeenCalled()
+    expect(seat.getAttribute('data-smooth-layout-item')).toBe('content')
+    expect(seat.hasAttribute('data-smooth-steering')).toBe(false)
+    expect(nested.hasAttribute('data-smooth-layout-item')).toBe(false)
+  })
+
+  it('batches native markers across 1000 seats without per-seat attribute registrations or history scans', async () => {
+    const observe = vi.spyOn(MutationObserver.prototype, 'observe')
+    const { flow } = start('<article data-chat-empty="true"><div data-slot="conversation.chat.node"></div></article>'.repeat(1000))
+    expect(observe).toHaveBeenCalledTimes(1)
+    const history = vi.spyOn(flow.firstElementChild!, 'children', 'get')
+    const query = vi.spyOn(flow, 'querySelectorAll')
+    const tail = flow.lastElementChild!
+    const tailReads = vi.spyOn(tail, 'children', 'get')
+    tail.firstElementChild!.textContent = 'visible'
+    tail.removeAttribute('data-chat-empty')
+    tail.setAttribute('data-chat-steering-batch', 'start')
+    await flush()
+    expect(tail.getAttribute('data-smooth-layout-item')).toBe('content')
+    expect(tail.hasAttribute('data-smooth-steering')).toBe(true)
+    expect(tailReads).toHaveBeenCalledTimes(1)
+    expect(history).not.toHaveBeenCalled()
+    expect(query).not.toHaveBeenCalled()
+  })
+
   it('releases replaced slot markers, observers and cleanup records immediately', async () => {
     const { flow, dispose } = start(atomic())
     const item = flow.firstElementChild!
@@ -259,14 +346,15 @@ describe('observePlaybackLayout', () => {
     for (const oldRead of oldReads) expect(oldRead).not.toHaveBeenCalled()
   })
 
-  it('uses one structural subtree observer and only narrow text and attribute observations', () => {
+  it('shares native marker observation and keeps text and class watches local', () => {
     const observe = vi.spyOn(MutationObserver.prototype, 'observe')
     const layout = vi.spyOn(Element.prototype, 'getBoundingClientRect')
     const computed = vi.spyOn(window, 'getComputedStyle')
     const { flow } = start('<article></article>' + assistant('<div>direct</div>') + atomic())
     const calls = observe.mock.calls as [Node, MutationObserverInit?][]
     expect(calls.filter(([, options]) => options?.subtree)).toEqual([
-      [flow, { childList: true, subtree: true }],
+      [flow, { childList: true, subtree: true, attributes: true,
+        attributeFilter: ['data-slot', 'data-chat-empty', 'data-chat-steering-batch'] }],
     ])
     for (const [target, options] of calls) {
       if (target === flow) continue
@@ -274,7 +362,7 @@ describe('observePlaybackLayout', () => {
       if (options?.characterData) expect(target.nodeType).toBe(Node.TEXT_NODE)
       if (options?.attributes) {
         expect(options.attributeFilter).not.toContain('style')
-        expect(options.attributeFilter?.every(name => ['class', 'data-slot', 'data-chat-steering-batch'].includes(name))).toBe(true)
+        expect(options.attributeFilter).toEqual(['class'])
       }
     }
     expect(layout).not.toHaveBeenCalled()

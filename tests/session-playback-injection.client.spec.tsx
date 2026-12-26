@@ -232,6 +232,9 @@ const { TurnTailNodeView } = await vi.importActual<{
 const { ChatGroupSeat } = await vi.importActual<{
   ChatGroupSeat: ComponentType<Record<string, unknown>>
 }>('@deepseek-ai/dsh-client-ui-chat/src/client/chat/ChatGroupSeat.tsx')
+const { useSearchableHidden } = await vi.importActual<{
+  useSearchableHidden: ChatFlowSlotProps['useGroupAction']
+}>('@deepseek-ai/dsh-client-ui-chat/src/client/chat/searchable-hidden.ts')
 
 /** Retirement must replay the shipped assembler, rather than append a durable event beside live chunks. */
 function retiringAssistant(answer: string) {
@@ -320,21 +323,22 @@ function liveAssistant(blocks: { kind: 'text' | 'reasoning'; text: string }[]): 
 }
 
 function assistant(key: string, text: string, options: {
-  status?: 'running' | 'settled' | 'interrupted'; closed?: boolean; blocks?: AssistantBlock[]; sealed?: readonly boolean[]
+  status?: 'running' | 'settled' | 'interrupted'; turn?: number; closed?: boolean; blocks?: AssistantBlock[]; sealed?: readonly boolean[]
   seqs?: readonly number[]; attempt?: string; wireIndices?: readonly number[]; anchorSeq?: number
   terminalReason?: 'error' | 'aborted' | 'interrupted'
 } = {}): SourceNode {
   const blocks = options.blocks ?? [{ kind: 'text', text }]
+  const turn = options.turn ?? 1
   const anchorSeq = options.anchorSeq ?? Number(key.split(':').at(-1)) * 100
   const wireIndices = blocks.map((_, index) => options.wireIndices?.[index] ?? index)
   return {
     key, id: key, kind: 'assistant-step', anchorSeq,
     target: 'chat', visibility: 'visible',
-    data: { status: options.status ?? 'settled', blocks, turn: 1, step: 1, time: 0 },
+    data: { status: options.status ?? 'settled', blocks, turn, step: 1, time: 0 },
     location: {
-      kind: 'step', turn: { turn: 1, status: options.closed ? 'closed' : 'open',
+      kind: 'step', turn: { turn, status: options.closed ? 'closed' : 'open',
         ...(options.terminalReason === undefined ? {} : { end: { data: { reason: { kind: options.terminalReason } } } }) },
-      step: { turn: 1, step: 1, status: options.closed ? 'closed' : 'open',
+      step: { turn, step: 1, status: options.closed ? 'closed' : 'open',
         data: new Map([[STREAM_ORDER_DATA_KEY, {
           blockSeqs: new Map(blocks.map((_, index) => [wireIndices[index]!, options.seqs?.[index] ?? anchorSeq + index])),
           sealedBlocks: new Set((options.sealed ?? []).flatMap((sealed, index) => sealed ? [wireIndices[index]!] : [])),
@@ -349,6 +353,15 @@ function tool(key: string): SourceNode {
   return { key, id: key, kind: 'tool-call', anchorSeq: Number(key.split(':').at(-1)) * 100 + 50,
     data: { turn: 1, step: 1, status: 'settled', root: { callId: key, text: `complete ${key}` } },
     location: { kind: 'step', turn: { turn: 1, status: 'open' }, step: { turn: 1, step: 1, status: 'closed' } },
+  } as unknown as SourceNode
+}
+
+function readCard(index: number, summary?: string, turn = 1): SourceNode {
+  const card = tool(`tool:${index}`)
+  return { ...card,
+    location: { kind: 'step', turn: { turn, status: 'open' }, step: { turn, step: 1, status: 'open' } },
+    data: { turn, step: 1, root: { callId: card.key, name: 'read', title: '读取', text: summary ?? '',
+      ...(summary === undefined ? { phase: 'preparing' } : { kind: 'tool-result' }) } },
   } as unknown as SourceNode
 }
 
@@ -376,7 +389,7 @@ function entry(key: string, groupPart?: string): Entry {
 }
 
 /** Only the shipped Inner renderers are replaced; all admission, projection and clocks are real. */
-function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolean; markdown?: boolean; officialMarkdown?: boolean; officialRetry?: boolean; officialTurnTail?: boolean; officialGroup?: boolean; nativeToolRows?: boolean; children?: boolean; cold?: boolean; nativeSeats?: boolean; nativeLayout?: boolean; groupSelectors?: boolean; managedKinds?: readonly string[]; settings?: Partial<StreamSettings>; reasoningDelta?: (text: string) => string } = {}) {
+function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolean; markdown?: boolean; officialMarkdown?: boolean; officialRetry?: boolean; officialTurnTail?: boolean; officialGroup?: boolean; stepGrouping?: 'history' | 'collapsed'; nativeToolRows?: boolean; children?: boolean; cold?: boolean; nativeSeats?: boolean; nativeLayout?: boolean; groupSelectors?: boolean; managedKinds?: readonly string[]; settings?: Partial<StreamSettings>; reasoningDelta?: (text: string) => string } = {}) {
   const source = cell(new Map<string, SourceNode>())
   let sessionId = 'single-clock-session'
   type WireEntry = EntryBaselineWindow['entries'][number]
@@ -520,7 +533,8 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
     return selector(group)
   }) as ChatFlowSlotProps['useChatGroup']
   const useChat = ((selector: (snapshot: typeof chat) => unknown) => selector(chat)) as unknown as ChatFlowSlotProps['useChat']
-  const useGroupAction: ChatFlowSlotProps['useGroupAction'] = () => useRef<HTMLDivElement>(null)
+  const useGroupAction: ChatFlowSlotProps['useGroupAction'] = options.stepGrouping === 'collapsed'
+    ? useSearchableHidden : () => useRef<HTMLDivElement>(null)
   const useDisclosure: AssistantOwner['useDisclosure'] = () => {
     const [expanded, setExpanded] = useState(options.expanded ?? true)
     return { expanded, setExpanded, toggle: () => setExpanded(value => !value) }
@@ -620,7 +634,7 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
       ...flow, groupKey,
       useChatNodeBottom: () => false,
       useChatNodeProcess: () => undefined,
-      usePresentation: (select: (policy: Record<string, unknown>) => unknown) => select({ stepGrouping: 'history', foldCompletedTurns: false }),
+      usePresentation: (select: (policy: Record<string, unknown>) => unknown) => select({ stepGrouping: options.stepGrouping ?? 'history', foldCompletedTurns: false }),
       useStore: (select: (state: object) => unknown) => select({}),
       renderSlot: (name: string, props: Record<string, unknown>) => name === 'conversation.chat.node'
         ? createElement('div', { 'data-slot': name }, createElement(NodeRenderer, {
@@ -1601,6 +1615,118 @@ describe('session playback injected into the official flow and keyed renderers',
     })
     expect(partial).toBe(true)
     expect(f.mounts.filter(key => key.startsWith('tool:'))).toEqual(cards.flatMap(card => strict ? [card.key, card.key] : [card.key]))
+  })
+
+  it('keeps the reader in long history while out-of-order tool results drain through the real scroll follower', async () => {
+    const f = fixture({ nativeToolRows: true, settings: { controlScroll: true } })
+    const history = Array.from({ length: 80 }, (_, index) => assistant(`assistant:${index + 1}`,
+      `cached answer ${index}`, { turn: index + 1, closed: true }))
+    f.set(history, undefined, 'replace')
+    const port = document.createElement('div')
+    const transcript = document.createElement('div')
+    port.setAttribute('data-conversation-scroll', '')
+    transcript.setAttribute('data-chat-transcript', '')
+    port.append(transcript)
+    document.body.append(port)
+    let height = 4000
+    Object.defineProperties(port, { clientHeight: { value: 500 }, scrollHeight: { get: () => height } })
+    port.scrollTop = height - port.clientHeight
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === port) return new DOMRect(0, 0, 320, port.clientHeight)
+      if (this === transcript) return new DOMRect(0, -port.scrollTop, 320, height)
+      return new DOMRect(0, height - port.scrollTop - 48, 320, 48)
+    })
+    const view = render(f.tree(), { container: transcript })
+    try {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const read = (index: number, summary?: string) => readCard(index, summary, 81)
+      const first = read(81)
+      const reply = assistant('assistant:84', 'all three reads finished', { turn: 81 })
+      const cached = row(transcript, 'assistant:1')
+      expect(cached?.textContent).toContain('cached answer 0')
+      const summary = (key: string) => row(transcript, key)?.querySelector('[data-tool-summary]')?.textContent ?? ''
+      await act(async () => {
+        height += 48
+        f.set([...history, first, read(82), read(83), reply])
+        view.rerender(f.tree())
+      })
+      await until(() => port.hasAttribute('data-follow-owned'))
+      expect(row(transcript, first.key)?.querySelector('[data-disclosure-row]')?.textContent).toBe('读取')
+      fireEvent.wheel(port, { deltaY: -90 })
+      expect(port.hasAttribute('data-follow-owned')).toBe(false)
+      const readerTop = port.scrollTop
+      expect(readerTop).toBeLessThan(height - port.clientHeight)
+      // The wheel gesture expires before any result arrives. Reader ownership must outlive it.
+      await act(async () => { timestamp += 1000; vi.advanceTimersByTime(1000) })
+
+      // Publish keyed updates only. Later calls finish before the head has a summary.
+      f.seenNodes.length = 0
+      const second = read(82, '/src/second.ts')
+      const third = read(83, '/src/third.ts')
+      await act(async () => { f.set([...history, first, second, third, reply]) })
+      await paint(4)
+      expect(row(transcript, second.key)).toBeNull()
+      expect(row(transcript, third.key)).toBeNull()
+      expect(row(transcript, reply.key)).toBeNull()
+      const path = '/src/first-with-a-late-summary.ts'
+      await act(async () => { f.set([...history, read(81, path), second, third, reply]) })
+      await until(() => summary(first.key).length > 0)
+      expect(summary(first.key).length).toBeLessThan(path.length)
+      expect(row(transcript, second.key)).toBeNull()
+      await until(() => row(transcript, second.key) !== null)
+      expect(summary(first.key)).toBe(path)
+      height += 96
+      await until(() => row(transcript, third.key) !== null)
+      expect(summary(second.key)).toBe('/src/second.ts')
+      expect(port.scrollTop).toBe(readerTop)
+      await until(() => row(transcript, reply.key) !== null)
+      expect(summary(third.key)).toBe('/src/third.ts')
+      await until(() => text(transcript, reply.key) === 'all three reads finished')
+      expect(port.scrollTop).toBe(readerTop)
+      expect(port.hasAttribute('data-follow-owned')).toBe(false)
+      expect(row(transcript, 'assistant:1')).toBe(cached)
+      expect(new Set(f.seenNodes.map(({ node }) => node.key))).toEqual(new Set([first.key, second.key, third.key, reply.key]))
+    } finally {
+      view.unmount()
+      vi.useRealTimers()
+      port.remove()
+    }
+  })
+
+  it('releases queued tools when the native process group closes and keeps late results on reopen', async () => {
+    const f = fixture({ officialGroup: true, stepGrouping: 'collapsed', nativeToolRows: true })
+    const anchor = assistant('assistant:1', 'existing open process')
+    const group = { kind: 'group', key: 'process:reads' } as Entry
+    f.group(group.key, [anchor.key])
+    f.set([anchor], [group], 'replace')
+    const view = render(f.tree())
+    const toggle = view.container.querySelector<HTMLButtonElement>('button[data-process-activity]')!
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    const reply = assistant('assistant:4', 'reply outside the process')
+    const entries = [group, entry(reply.key)]
+    await act(async () => {
+      f.group(group.key, [anchor.key, 'tool:2', 'tool:3'])
+      f.set([anchor, readCard(2), readCard(3), reply], entries)
+      view.rerender(f.tree())
+    })
+    await paint(4)
+    expect(row(view.container, 'tool:2')).not.toBeNull()
+    expect(row(view.container, 'tool:3')).toBeNull()
+    expect(row(view.container, reply.key)).toBeNull()
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(view.container.querySelector('[data-step-process-body]')?.hasAttribute('hidden')).toBe(true)
+    await until(() => text(view.container, reply.key) === 'reply outside the process')
+    const answer = row(view.container, reply.key)
+    await act(async () => {
+      f.set([anchor, readCard(2, '/a.ts'), readCard(3, '/b.ts'), reply], entries)
+    })
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect([...view.container.querySelectorAll('[data-tool-summary]')].map(node => node.textContent)).toEqual(['/a.ts', '/b.ts'])
+    expect(row(view.container, reply.key)).toBe(answer)
+    expect(text(view.container, reply.key)).toBe('reply outside the process')
   })
 
   it.each(['step', 'turn', 'hidden', 'folded', 'disabled', 'interrupted'] as const)('releases a title-only preparing tool when %s ends its visible playback', async (ending: 'step' | 'turn' | 'hidden' | 'folded' | 'disabled' | 'interrupted') => {

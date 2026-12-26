@@ -1,11 +1,12 @@
 const GROUP = '[data-step-process-content][data-chat-flow]'
 const SLOT = 'conversation.chat.node'
+const EMPTY = 'data-chat-empty'
+const STEERING = 'data-chat-steering-batch'
 
 type Classes = { projectionAnchor: string; atomicHost: string }
 type EmptyKind = 'assistant' | 'atomic'
 type Mark = { original: string | null; current: string | null }
 type Marks = Map<Element, Map<string, Mark>>
-type AttributeWatch = { name: string; value: string | null; presence: boolean }
 type Tracked = {
   element: Element
   ancestors: Node[]
@@ -17,8 +18,7 @@ type Item = Tracked & {
   targets: Set<Node>
   texts: Map<CharacterData, boolean>
   classes: Map<Element, { name: string; present: boolean }[]>
-  attributes: Map<Element, AttributeWatch[]>
-  observer: MutationObserver
+  observer?: MutationObserver
 }
 
 /** Cache only the shallow empty shapes used by the native conversation layout.
@@ -73,12 +73,11 @@ export function observePlaybackLayout(flow: HTMLElement, classes: Classes): () =
   }
 
   function clearDependencies(item: Item) {
-    item.observer.disconnect()
+    item.observer?.disconnect()
     for (const target of item.targets) dependants.get(target)?.delete(item)
     item.targets.clear()
     item.texts.clear()
     item.classes.clear()
-    item.attributes.clear()
   }
 
   function structural(item: Item, element: Element) {
@@ -111,15 +110,6 @@ export function observePlaybackLayout(flow: HTMLElement, classes: Classes): () =
     return present
   }
 
-  function attributeDependency(item: Item, element: Element, name: string, presence = false): string | null {
-    const value = element.getAttribute(name)
-    const watched = item.attributes.get(element)
-    const watch = { name, value, presence }
-    if (watched) watched.push(watch)
-    else item.attributes.set(element, [watch])
-    return value
-  }
-
   function retainedEmpty(item: Item, slot: Element): EmptyKind | null {
     const last = slot.lastElementChild
     if (!last) return null
@@ -144,12 +134,15 @@ export function observePlaybackLayout(flow: HTMLElement, classes: Classes): () =
 
   function evaluate(item: Item) {
     clearDependencies(item)
-    let empty = nativeEmpty(item, item.element)
+    // Native empty seats need no descendant watches. Read the current slot
+    // afresh when Chat clears the mark, even if its contents changed meanwhile.
+    const hostEmpty = item.element.hasAttribute(EMPTY)
+    let empty = hostEmpty || nativeEmpty(item, item.element)
     let retained: EmptyKind | null = null
-    let steering = false
+    let steering = item.element.hasAttribute(STEERING)
     const slots = new Set<Element>()
-    for (const child of item.element.children) {
-      if (attributeDependency(item, child, 'data-slot') !== SLOT) continue
+    for (const child of hostEmpty ? [] : item.element.children) {
+      if (child.getAttribute('data-slot') !== SLOT) continue
       slots.add(child)
       if (nativeEmpty(item, child)) empty = true
       const kind = retainedEmpty(item, child)
@@ -158,8 +151,10 @@ export function observePlaybackLayout(flow: HTMLElement, classes: Classes): () =
         if (retained !== 'assistant') retained = kind
       }
       mark(item.marks, child, 'data-smooth-empty', kind)
+      // Before 0.4.0-alpha.2 only a direct bubble carried the batch mark.
+      if (steering) continue
       for (const content of child.children) {
-        if (attributeDependency(item, content, 'data-chat-steering-batch', true) !== null) steering = true
+        if (content.hasAttribute(STEERING)) { steering = true; break }
       }
     }
     // A replaced native slot must not retain a marker on its detached element.
@@ -171,11 +166,22 @@ export function observePlaybackLayout(flow: HTMLElement, classes: Classes): () =
     mark(item.marks, item.element, 'data-smooth-layout-item', empty ? 'empty' : 'content')
     mark(item.marks, item.element, 'data-smooth-empty', retained)
     mark(item.marks, item.element, 'data-smooth-steering', steering ? '' : null)
+    if (!item.texts.size && !item.classes.size) return
+    item.observer ??= new MutationObserver(records => {
+      if (disposed || items.get(item.element) !== item) return
+      const changed = records.some(record => {
+        if (record.type === 'characterData') {
+          const text = record.target as CharacterData
+          return item.texts.has(text) && item.texts.get(text) !== (text.data.length !== 0)
+        }
+        const target = record.target as Element
+        return item.classes.get(target)?.some(watch => target.classList.contains(watch.name) !== watch.present)
+      })
+      if (changed) evaluate(item)
+    })
     for (const text of item.texts.keys()) item.observer.observe(text, { characterData: true })
-    for (const element of new Set([...item.classes.keys(), ...item.attributes.keys()])) {
-      const attributeFilter = item.attributes.get(element)?.map(watch => watch.name) ?? []
-      if (item.classes.has(element)) attributeFilter.push('class')
-      item.observer.observe(element, { attributes: true, attributeFilter })
+    for (const element of item.classes.keys()) {
+      item.observer.observe(element, { attributes: true, attributeFilter: ['class'] })
     }
   }
 
@@ -189,26 +195,7 @@ export function observePlaybackLayout(flow: HTMLElement, classes: Classes): () =
     if (items.has(element)) return
     const item: Item = {
       kind: 'item', element, ancestors: [], marks: new Map(), targets: new Set(),
-      texts: new Map(), classes: new Map(), attributes: new Map(),
-      observer: new MutationObserver(records => {
-        if (disposed || items.get(element) !== item) return
-        const changed = records.some(record => {
-          if (record.type === 'characterData') {
-            const text = record.target as CharacterData
-            return item.texts.has(text) && item.texts.get(text) !== (text.data.length !== 0)
-          }
-          const target = record.target as Element
-          if (record.attributeName === 'class') {
-            return item.classes.get(target)?.some(watch => target.classList.contains(watch.name) !== watch.present)
-          }
-          return item.attributes.get(target)?.some(watch => {
-            if (watch.name !== record.attributeName) return false
-            const value = target.getAttribute(watch.name)
-            return watch.presence ? (value !== null) !== (watch.value !== null) : value !== watch.value
-          })
-        })
-        if (changed) evaluate(item)
-      }),
+      texts: new Map(), classes: new Map(),
     }
     items.set(element, item)
     index(item)
@@ -252,6 +239,19 @@ export function observePlaybackLayout(flow: HTMLElement, classes: Classes): () =
     const removed = new Set<Tracked>()
     const added = new Set<Element>()
     for (const record of records) {
+      // Share the three native attribute names across the Flow. Resolve only
+      // exact seat / direct slot / direct bubble relationships, never a deep
+      // match in Markdown or an unrelated tool subtree.
+      if (record.type === 'attributes') {
+        const target = record.target as Element
+        const parent = target.parentElement
+        const seat = record.attributeName === 'data-slot' ? parent
+          : record.attributeName === STEERING && parent?.getAttribute('data-slot') === SLOT
+            ? parent.parentElement : target
+        const item = seat && items.get(seat)
+        if (item && (seat === target || !seat.hasAttribute(EMPTY))) affected.add(item)
+        continue
+      }
       for (const item of dependants.get(record.target) ?? []) affected.add(item)
       for (const node of record.removedNodes) {
         for (const tracked of descendants.get(node) ?? []) removed.add(tracked)
@@ -272,7 +272,8 @@ export function observePlaybackLayout(flow: HTMLElement, classes: Classes): () =
     }
     for (const item of affected) if (items.get(item.element) === item) evaluate(item)
   })
-  observer.observe(flow, { childList: true, subtree: true })
+  observer.observe(flow, { childList: true, subtree: true, attributes: true,
+    attributeFilter: ['data-slot', EMPTY, STEERING] })
 
   return () => {
     if (disposed) return
