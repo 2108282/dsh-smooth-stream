@@ -78,7 +78,9 @@ async function measure(legacy) {
       ...cards.flatMap(kind => [row(kind, kind, response), row(`after-${kind}`, 'user', 'Next input')]),
       h('div', { key: 'tools', className: 'content', 'data-step-process-content': '', 'data-chat-flow': '' },
         row('start', 'tool-call', 'First'), ...Array.from({ length: 50 }, (_, i) => row('tool' + i, 'tool-call', null)),
-        row('end', 'tool-call', 'Last'))]
+        row('end', 'tool-call', 'Last')),
+      !legacy && h('div', { key: 'admitting', 'data-inbox-admitting': '',
+        'data-chat-steering-batch': activeBatch ? 'start' : undefined }, 'Admitted input')]
   }
   const flow = { component: Flow, options: {} }
   const entries = name => name === 'conversation.chat.flow' ? [flow] : []
@@ -92,6 +94,7 @@ async function measure(legacy) {
   }
   const seat = id => document.querySelector(`[data-chat-node-key="${id}"]`)
   const gap = el => parseFloat(getComputedStyle(el).marginTop)
+  const admittingGap = () => legacy ? null : gap(document.querySelector('[data-inbox-admitting]'))
   const afterCards = () => cards.map(kind => gap(seat(`after-${kind}`)))
   await paint(true)
   const steer = seat('steer')
@@ -99,6 +102,7 @@ async function measure(legacy) {
     native: steer.getAttribute('data-chat-steering-batch'), marked: steer.hasAttribute('data-smooth-steering'),
     nativeEmpty: seat('process').hasAttribute('data-chat-empty'),
     spacing: gap(steer), process: gap(seat('process')), response: gap(seat('response')),
+    emptyResponseHeight: seat('response').getBoundingClientRect().height, admittedBatch: admittingGap(),
     bare: gap(document.querySelector('[data-chat-flow-key="bare"]')),
     first: gap(seat('user')), afterEmpty: afterCards(),
     tools: seat('end').getBoundingClientRect().top - seat('start').getBoundingClientRect().bottom,
@@ -108,6 +112,7 @@ async function measure(legacy) {
   result.retainedGap = steer.getBoundingClientRect().top - seat('user').getBoundingClientRect().bottom
   await paint(false, '')
   result.retainedRegular = gap(steer)
+  result.admittedRegular = admittingGap()
   await paint(false, 'Reply')
   result.visible = gap(steer)
   result.afterVisible = afterCards()
@@ -150,6 +155,7 @@ try {
       assert.deepEqual(errors, [])
       assert.deepEqual(result, { native: legacy ? null : 'start', marked: true, nativeEmpty: !legacy,
         spacing: 44, process: 0, response: 0, bare: 0, first: 0, afterEmpty: [4, 4, 4], tools: 4,
+        emptyResponseHeight: 0, admittedBatch: legacy ? null : 44, admittedRegular: legacy ? null : 4,
         retained: 'assistant', retainedGap: 44, retainedRegular: 4, visible: 12, afterVisible: [12, 12, 12],
         regular: 4, restored: 44, afterHistory: 4, scaled: 47, same: true, cleaned: true })
       await page.close()

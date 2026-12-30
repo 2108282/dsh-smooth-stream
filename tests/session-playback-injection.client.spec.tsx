@@ -83,20 +83,10 @@ async function until(check: () => boolean, inspect: () => void = () => {}): Prom
   expect(check()).toBe(true)
 }
 
-/** Test the exact selectors against native DOM, without claiming pixel layout.
- * jsdom 26's own matcher cannot parse the native :not(:has(...)) rules. */
+/** Test the cascade against native DOM. verify-host-layout measures actual pixel heights. */
 function layoutStyles() {
   const native = readFileSync('node_modules/@deepseek-ai/dsh-client-ui-chat/src/client/chat/ChatView.module.css', 'utf8')
   const group = readFileSync('node_modules/@deepseek-ai/dsh-client-ui-chat/src/client/chat/ChatGroupSeat.module.css', 'utf8')
-  const rules = [
-    native.match(/\/\* The flow slot's[\s\S]*?\n\}/)?.[0],
-    native.slice(native.indexOf('/* Process rows'), native.indexOf('/* Settled-flow')),
-    native.slice(native.indexOf("/* The Turn header has"), native.indexOf("/* A completed Turn's")),
-    native.match(/^\.running \{[\s\S]*?\n\}/m)?.[0],
-    native.match(/^\.flowItem:is\(:empty, :has\(> \[data-slot="conversation.chat.node"\]:empty\)\)[\s\S]*?\n\}/m)?.[0],
-    group.match(/\.content > :not\(\[hidden\]\):not\(:empty\) ~ [\s\S]*?\n\}/)?.[0],
-  ]
-  expect(rules.every(Boolean)).toBe(true)
   const resolve = (text: string, names: Record<string, string>) => {
     let result = text.replaceAll(/:global\(([^)]+)\)/g, '$1')
     for (const [name, value] of Object.entries(names)) result = result.replaceAll(new RegExp(`\\.${name}(?![\\w-])`, 'g'), `.${value}`)
@@ -104,17 +94,21 @@ function layoutStyles() {
   }
   const style = document.createElement('style')
   // Vitest's CSS module proxy resolves property reads but has no own entries.
-  style.textContent = resolve(rules.join('\n'), Object.fromEntries(
-    ['column', 'textInteraction', 'flowItem', 'older', 'running'].map(name => [name, nativeChatCss[name]!]).concat([
-      ['content', nativeGroupCss.content!],
-    ])))
+  style.textContent = resolve(native, Object.fromEntries(
+    ['column', 'textInteraction', 'flowItem', 'older', 'running'].map(name => [name, nativeChatCss[name]!])))
+    + '\n' + resolve(group, { content: nativeGroupCss.content! })
     + '\n' + resolve(readFileSync('src/client/SessionPlaybackAssistant.module.css', 'utf8'), Object.fromEntries(
       ['projectionAnchor', 'atomicHost', 'flowScope'].map(name => [name, projectionCss[name]!])))
   document.head.append(style)
-  const parsed = Array.from(style.sheet!.cssRules) as CSSStyleRule[]
+  // Select actual layout rules, not comment-delimited fragments of the old stylesheet.
+  const parsed = Array.from(style.sheet!.cssRules).filter((rule): rule is CSSStyleRule =>
+    rule instanceof CSSStyleRule && (rule.style.getPropertyValue('--dsh-chat-flow-gap') !== ''
+      || rule.style.getPropertyValue('margin-top') !== '' || rule.style.getPropertyValue('height') === '0'
+      || rule.style.getPropertyValue('display') === 'none'))
   // Keep the parsed production rules, without asking nwsapi to match them.
   style.remove()
-  const nativeGroupSpace = parsed.find(rule => rule.selectorText.includes(`.${nativeGroupCss.content}`))!
+  const nativeGroupSpace = parsed.find(rule => rule.selectorText.includes(`.${nativeGroupCss.content}`)
+    && rule.style.getPropertyValue('margin-top') === '4px')!
   // Resolve each selector-list branch separately: an unmatched high-specificity
   // branch must never lend its weight to another matching branch in the rule.
   const specificity = (selector: Selector): number => selector.reduce((score, part) => {
@@ -161,10 +155,13 @@ function layoutStyles() {
     return { rule, index, selector, weight }
   }))
   expect(cascade.find(({ rule }) => rule === nativeGroupSpace)?.weight).toBe(6_000)
-  const topNative = cascade.filter(({ rule }) => rule === parsed[0])
-  expect(topNative.map(({ weight }) => weight)).toEqual([11_000, 8_000])
+  const topNative = cascade.filter(({ rule, selector }) => selector.includes('[data-slot="conversation.chat.flow"]')
+    && !selector.includes('data-smooth-') && rule.style.getPropertyValue('margin-top') !== '')
+  expect(topNative.map(({ weight }) => weight)).toEqual([1_000, 2_000, 4_000, 6_000])
+  expect(parsed.some(rule => rule.selectorText === `.${nativeChatCss.flowItem}[data-chat-empty]`
+    && rule.style.getPropertyValue('height') === '0')).toBe(true)
   const topReset = cascade.filter(({ rule }) => rule.style.getPropertyValue('margin-top') === '0'
-    && rule.selectorText.includes('[data-slot="conversation.chat.flow"]'))
+    && rule.selectorText.includes('[data-slot="conversation.chat.flow"]') && rule.selectorText.includes('data-smooth-'))
   expect(topReset.map(({ weight }) => weight)).toEqual([8_000, 12_000, 9_000])
   const selectors = new DOMSelector(window, document, { maxLength: 16384 })
   const winningValue = (node: Element, property: string, nativeOnly = false): string | undefined => {
@@ -183,7 +180,7 @@ function layoutStyles() {
     collapses: (node: Element) => winningValue(node, 'height') === '0',
     hidesHost: (node: Element) => winningValue(node, 'display') === 'none',
     spaces: (node: Element) => winningValue(node, 'margin-top')?.includes('var(') ?? false,
-    nativeGroupSpaces: (node: Element) => winningValue(node, 'margin-top', true)?.includes('var(') ?? false,
+    nativeGroupSpaces: (node: Element) => winningValue(node, 'margin-top', true) === '4px',
     groupSpaces: (node: Element) => winningValue(node, 'margin-top')?.includes('var(') ?? false,
     clearsInheritedGap: (node: Element) => winningValue(node, '--dsh-chat-flow-gap') === 'initial',
     gapValue: (node: Element) => winningValue(node, '--dsh-chat-flow-gap'),
@@ -1054,13 +1051,11 @@ describe('session playback injected into the official flow and keyed renderers',
     expect(layout.gapValue(card)).toBe('16px')
     empty.setAttribute('data-chat-group-part', 'response')
     card.setAttribute('data-chat-flow-kind', 'tool-call')
-    const steering = document.createElement('div')
-    steering.setAttribute('data-chat-steering-batch', 'start')
-    const slot = card.querySelector('[data-slot="conversation.chat.node"]')!
-    await act(async () => { slot.append(steering) })
+    // ChatNodeSeat now sets the batch mark directly on the seat, not its bubble.
+    await act(async () => { card.setAttribute('data-chat-steering-batch', 'start') })
     expect(card.hasAttribute('data-smooth-steering')).toBe(true)
     expect(layout.gapValue(card)).toBe('calc(44px + var(--dsh-content-font-delta, 0px))')
-    await act(async () => { steering.remove() })
+    await act(async () => { card.removeAttribute('data-chat-steering-batch') })
     expect(card.hasAttribute('data-smooth-steering')).toBe(false)
     expect(layout.clearsInheritedGap(card)).toBe(true)
     empty.removeAttribute('data-chat-group-part')
@@ -1137,7 +1132,7 @@ describe('session playback injected into the official flow and keyed renderers',
     expect(layout.groupSpaces(codeSeat!)).toBe(true)
     expect(layout.collapses(codeSeat!)).toBe(false)
     await act(async () => { f.preferences.set({ ...f.preferences.getSnapshot(), enabled: false }) })
-    expect(layout.groupSpaces(imageSeat!)).toBe(true)
+    expect(layout.marginTop(imageSeat!)).toBe('4px') // Disabled: the native group rule owns spacing again.
     expect(content.children[1]).toBe(imageSeat)
     expect(view.container.querySelector('[data-smooth-layout], [data-smooth-layout-group], [data-smooth-layout-item], [data-smooth-empty]')).toBeNull()
   })
@@ -2021,6 +2016,29 @@ describe('session playback injected into the official flow and keyed renderers',
     await paint(3)
     expect(read.mock.calls.length).toBeGreaterThan(0)
     expect(read.mock.calls.every(([id]: Parameters<SessionPlayback['read']>) => JSON.parse(id)[0] === 'assistant:100')).toBe(true)
+  })
+
+  it('passes admitting and steering inputs separately to the native flow until they settle', () => {
+    const f = fixture()
+    type Submission = Extract<ChatFlowSlotProps['admittingInputs'][number], { requestId: unknown }>
+    const submission = (text: string, placement: Submission['placement']): Submission => ({
+      requestId: text as Submission['requestId'], time: 1, placement, text, attachments: [],
+    })
+    const admittingInputs = [submission('first', 'queued')]
+    const pendingInputs = [submission('next', 'steering')]
+    const settings: SettingsSource = { getSnapshot: f.preferences.getSnapshot, subscribe: f.preferences.subscribe }
+    const tree = (admitting: Submission[], pending: Submission[]) => createElement(SessionPlaybackFlow, {
+      Inner: f.FlowInner, settings, managedNodeKinds: new Set(['assistant-step']),
+      props: { ...f.props(), admittingInputs: admitting, pendingInputs: pending },
+    })
+    const view = render(tree(admittingInputs, pendingInputs))
+    expect(f.seenFlows.at(-1)?.admittingInputs).toBe(admittingInputs)
+    expect(f.seenFlows.at(-1)?.pendingInputs).toBe(pendingInputs)
+    view.rerender(tree(pendingInputs, []))
+    expect(f.seenFlows.at(-1)?.admittingInputs).toBe(pendingInputs)
+    expect(f.seenFlows.at(-1)?.pendingInputs).toEqual([])
+    view.rerender(tree([], []))
+    expect(f.seenFlows.at(-1)).toMatchObject({ admittingInputs: [], pendingInputs: [] })
   })
 
   it('keeps the playback context stable through baseline-only history notifications', async () => {
@@ -3076,7 +3094,10 @@ describe('session playback injected into the official flow and keyed renderers',
     await act(async () => {})
     expect(outer.getAttribute('data-smooth-layout-item')).toBe('empty')
     expect(seat.matches(':empty')).toBe(true)
-    expect(layout.collapses(outer)).toBe(true)
+    // Chat no longer forces height:0 on an empty assistant slot. The browser
+    // suite measures its actual height; here verify the exact box and margin.
+    expect(outer.childNodes).toHaveLength(1)
+    expect(layout.marginTop(outer)).toBe('0')
     expect(layout.spaces(outer)).toBe(false)
     expect(original).toHaveProperty('data.blocks', blocks)
   })
