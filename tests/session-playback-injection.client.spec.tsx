@@ -1058,6 +1058,19 @@ describe('session playback injected into the official flow and keyed renderers',
     await act(async () => { card.removeAttribute('data-chat-steering-batch') })
     expect(card.hasAttribute('data-smooth-steering')).toBe(false)
     expect(layout.clearsInheritedGap(card)).toBe(true)
+    // An empty response must not add a response gap to an ordinary admitted input.
+    const input = document.createElement('div')
+    input.textContent = 'Admitted input'
+    await act(async () => { empty.after(input) })
+    input.setAttribute('data-inbox-admitting', '')
+    expect(layout.clearsInheritedGap(input)).toBe(true)
+    input.removeAttribute('data-inbox-admitting')
+    for (const marker of ['data-submission-echo', 'data-pending-steering']) {
+      input.setAttribute(marker, '')
+      expect(layout.gapValue(input), marker).toBe('12px')
+      input.removeAttribute(marker)
+    }
+    await act(async () => { input.remove() })
     empty.removeAttribute('data-chat-group-part')
     empty.classList.add(nativeChatCss.running!)
     card.setAttribute('data-pending-steering', '')

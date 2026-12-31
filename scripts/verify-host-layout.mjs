@@ -79,6 +79,7 @@ async function measure(legacy) {
       h('div', { key: 'tools', className: 'content', 'data-step-process-content': '', 'data-chat-flow': '' },
         row('start', 'tool-call', 'First'), ...Array.from({ length: 50 }, (_, i) => row('tool' + i, 'tool-call', null)),
         row('end', 'tool-call', 'Last')),
+      !legacy && response != null && row('before-admitting', 'assistant-step', assistant, { blocks: [] }, 'response'),
       !legacy && h('div', { key: 'admitting', 'data-inbox-admitting': '',
         'data-chat-steering-batch': activeBatch ? 'start' : undefined }, 'Admitted input')]
   }
@@ -109,14 +110,17 @@ async function measure(legacy) {
   }
   await paint(true, '')
   result.retained = seat('response').getAttribute('data-smooth-empty')
+  result.admittedRetainedBatch = admittingGap()
   result.retainedGap = steer.getBoundingClientRect().top - seat('user').getBoundingClientRect().bottom
   await paint(false, '')
   result.retainedRegular = gap(steer)
-  result.admittedRegular = admittingGap()
+  result.admittedRetained = admittingGap()
   await paint(false, 'Reply')
+  result.admittedVisible = admittingGap()
   result.visible = gap(steer)
   result.afterVisible = afterCards()
   await paint(false)
+  result.admittedRegular = admittingGap()
   result.regular = gap(steer)
   await paint(true)
   result.restored = gap(steer)
@@ -141,6 +145,7 @@ try {
     const css = (await Promise.all(['ChatView', 'ChatGroupSeat'].map(name => readFile(join(dir, `${name}.module.css`), 'utf8'))))
       .join('\n').replaceAll(/:global\(([^)]+)\)/g, '$1')
     const legacy = !css.includes('[data-chat-empty]')
+    const admittingResponseGap = legacy ? null : css.includes('[data-inbox-admitting]') ? 12 : 4
     const boot = await harness(dir)
     for (const width of [375, 1024]) {
       const page = await browser.newPage({ offline: true, viewport: { width, height: 740 }, reducedMotion: 'reduce' })
@@ -156,6 +161,7 @@ try {
       assert.deepEqual(result, { native: legacy ? null : 'start', marked: true, nativeEmpty: !legacy,
         spacing: 44, process: 0, response: 0, bare: 0, first: 0, afterEmpty: [4, 4, 4], tools: 4,
         emptyResponseHeight: 0, admittedBatch: legacy ? null : 44, admittedRegular: legacy ? null : 4,
+        admittedRetainedBatch: legacy ? null : 44, admittedRetained: legacy ? null : 4, admittedVisible: admittingResponseGap,
         retained: 'assistant', retainedGap: 44, retainedRegular: 4, visible: 12, afterVisible: [12, 12, 12],
         regular: 4, restored: 44, afterHistory: 4, scaled: 47, same: true, cleaned: true })
       await page.close()
