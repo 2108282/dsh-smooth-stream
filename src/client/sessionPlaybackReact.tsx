@@ -215,36 +215,26 @@ export class PlaybackScope {
     const metadata = node.location.kind === 'step'
       ? node.location.step.data.get(STREAM_ORDER_DATA_KEY) as StreamOrderData | undefined : undefined
     const aligned = alignStreamOrder(metadata, node.data.blocks, node.data.status)
-    const used = new Set<number>()
-    const previousBlocks = previous?.node.kind === 'assistant-step' ? previous.node.data.blocks : []
+    // A row can retain its first live anchor after a different durable message
+    // replaces its content. Only the final event identifies that settlement.
+    const settledSeq = node.data.finalNode?.seq ?? metadata?.settledSeq ?? node.anchorSeq
     const blocks = node.data.blocks.map((block, index) => {
+      // EntryBaseline records the exact attempt/wire -> durable-event mapping,
+      // including retirement before this row ever mounts. Text similarity and
+      // the previous render are not evidence that two messages are the same.
       const settled = aligned.attemptId === undefined
-        ? this.baseline.settledBlock(node.data.turn, node.data.step, aligned.blockSeqs[index] ?? node.anchorSeq, index, block.kind)
+        ? this.baseline.settledBlock(node.data.turn, node.data.step, settledSeq, index, block.kind)
         : undefined
-      if (settled !== undefined) return {
-        key: `wire:${settled.blockIndex}`, seq: settled.blockSeq!,
-        generation: JSON.stringify([settled.attemptId, settled.blockIndex, settled.blockSeq]),
-        attemptId: settled.attemptId, wireIndex: settled.blockIndex,
-      }
-      // The official assembler retires live chunks on durable settlement. Its
-      // final node keeps the key but no longer carries the wire/attempt mapping.
-      // Retain a matching live block's presentation identity across that handoff.
-      if (node.data.status !== 'running' && aligned.attemptId === undefined && previous !== undefined) {
-        const matches = (candidate: AssistantBlock) => candidate.kind === block.kind
-          && ((block.kind === 'text' || block.kind === 'reasoning')
-            ? (candidate.kind === 'text' || candidate.kind === 'reasoning') && block.text.startsWith(candidate.text)
-            : candidate === block)
-        let prior = !used.has(index) && previousBlocks[index] !== undefined && matches(previousBlocks[index]!) ? index : -1
-        if (prior === -1) prior = previousBlocks.findIndex((candidate, candidateIndex) => !used.has(candidateIndex) && matches(candidate))
-        const retained = previous.blocks[prior]
-        if (retained !== undefined) { used.add(prior); return retained }
-      }
-      const wire = aligned.blockIndices[index]
+      const wire = settled?.blockIndex ?? aligned.blockIndices[index]
+      const attemptId = settled?.attemptId ?? aligned.attemptId
+      const seq = settled?.blockSeq ?? aligned.blockSeqs[index] ?? settledSeq
       return {
         key: wire === undefined ? `dense:${index}` : `wire:${wire}`,
-        seq: aligned.blockSeqs[index] ?? node.anchorSeq,
-        generation: JSON.stringify([aligned.attemptId, wire, metadata?.blockSeqs.get(wire ?? -1)]),
-        attemptId: aligned.attemptId, wireIndex: wire,
+        seq,
+        // Dense index 0 is reused by independent settled-only messages. Include
+        // their event seq so the ledger cannot inherit another message's progress.
+        generation: JSON.stringify([attemptId, wire ?? index, seq, block.kind]),
+        attemptId, wireIndex: wire,
       }
     })
     this.blockIdentities.set(node.key, { node, blocks })

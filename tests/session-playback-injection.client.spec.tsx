@@ -699,7 +699,7 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
       if (!deferNodes) source.set(new Map(values.map(node => [node.key, node])))
     },
     publishNodes() { source.set(new Map(windowFor(sessionId).nodes.map(node => [node.key, node]))) },
-    retire(attemptId: string, node: SourceNode, values: SourceNode[] = [node], kind: 'append' | 'settle-assistant' = 'settle-assistant') {
+    retire(attemptId: string, node: SourceNode, values: SourceNode[] = [node], kind: 'append' | 'settle-assistant' | 'retire-only' = 'settle-assistant') {
       if (node.kind !== 'assistant-step') throw new Error('expected durable Assistant')
       const assistantNode = node as AssistantOwner['node']
       const window = windowFor(sessionId)
@@ -712,8 +712,9 @@ function fixture(options: { expanded?: boolean; strict?: boolean; ready?: boolea
         })) } } } }
       const retained = kind === 'append' ? previous.entries
         : previous.entries.filter(entry => (entry.event.data as { attemptId?: string }).attemptId !== attemptId)
-      window.eventSource.set({ entries: [...retained, durable], revision: previous.revision + 1,
-        change: kind === 'append' ? { kind, entries: [durable] } : { kind, attemptId, entry: durable } })
+      window.eventSource.set({ entries: kind === 'retire-only' ? retained : [...retained, durable], revision: previous.revision + 1,
+        change: kind === 'append' ? { kind, entries: [durable] }
+          : { kind: 'settle-assistant', attemptId, ...(kind === 'retire-only' ? {} : { entry: durable }) } })
       window.nodes = values
       window.seats = values.map(value => entry(value.key))
       entries = window.seats
@@ -3736,7 +3737,10 @@ describe('session playback injected into the official flow and keyed renderers',
     expect(text(view.container, live.key)).toBe(answer)
   })
 
-  it.each(['complete', 'prefix'] as const)('preserves %s playback through actual official attempt retirement and durable settlement', async (progress: 'complete' | 'prefix') => {
+  it.each([
+    { progress: 'complete', appendFirst: false }, { progress: 'prefix', appendFirst: false },
+    { progress: 'complete', appendFirst: true }, { progress: 'prefix', appendFirst: true },
+  ] as const)('preserves $progress playback through actual official retirement (append first: $appendFirst)', async ({ progress, appendFirst }: { progress: 'complete' | 'prefix'; appendFirst: boolean }) => {
     const f = fixture({ settings: {  } })
     const view = render(f.tree())
     const answer = 'real official settlement should retain playback '.repeat(16)
@@ -3759,7 +3763,10 @@ describe('session playback injected into the official flow and keyed renderers',
       expect(durable.key).toBe(live.key)
       expect(durable.kind).toBe('assistant-step')
       expect((durable as AssistantOwner['node']).data.status).toBe('settled')
-      f.set([durable, tool('tool:1')], undefined, 'settle-assistant')
+      // Match MutableSessionEventSource: settlement includes attemptId + entry,
+      // or a prior durable append is followed by retirement with attemptId only.
+      if (appendFirst) f.retire('retiring-attempt', durable, [durable, tool('tool:1')], 'append')
+      f.retire('retiring-attempt', durable, [durable, tool('tool:1')], appendFirst ? 'retire-only' : 'settle-assistant')
       view.rerender(f.tree())
     })
     expect(text(view.container, live.key)).toBe(before)

@@ -186,6 +186,10 @@ flowchart TD
 
 wire index 可能稀疏，不能直接当作 `node.data.blocks` 下标。`alignStreamOrder()` 会先与完整 block 数组对齐，再按 reasoning/response 分区选取。中断结算若改变了 block 形状，不能仅凭文字相似就沿用旧映射。
 
+消息身份交接也必须来自协议证据：`entryBaseline.settledBlock()` 以 turn、step、最终消息事件 seq、dense index 和 kind 找到原 attempt/wire 来源。`PlaybackScope` 不再用当前文字是否以前一条文字开头来继承身份；没有精确映射时使用当前消息的最终事件 seq，而不是可能留在旧位置的行锚点。独立的 settled-only 消息即使共用 `dense:0`、正文相同，也必须有不同 generation，不能继承旧播放进度。
+
+一个 live attempt 只能交接给对应的 durable 消息。同一步骤随后追加另一条不同 seq 的 durable 消息时，顺序元数据清除旧 attempt/wire 映射；形状相同不是继续借用旧序号的理由。正常 live→settled 的精确映射仍保留 wire key、首次 seq 和 generation，因此不会重打已显示的前缀；缺少可验证来源的内容走现有静态/最终态回退，不以超时或文字相似补造证明。
+
 ### 4.3 Flow 管范围，Node 管显示
 
 [flowPresentationAdapter.tsx](../src/client/flowPresentationAdapter.tsx) 原位包装 `conversation.chat.flow` 的组件，而不是再注册一套聊天 UI。它保留原有 entry、options 和子 slot 所属关系，并监听后续 slot 注册。

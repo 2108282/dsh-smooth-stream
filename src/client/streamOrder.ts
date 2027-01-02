@@ -108,6 +108,11 @@ function assistantKind(type: string): string {
 
 function settleMessage(state: StreamOrderState, match: ConversationMatch): StreamOrderState {
   if (match.event.type !== 'assistant/message') return state
+  // A live attempt can hand off to one durable message, not to every later
+  // message with the same block shape. Do not lend its wire order to a new event.
+  if (state.data.settled && state.data.settledSeq !== Number(match.event.seq)) {
+    state = resetState(state, match, 'settlement')
+  }
   const content = match.event.data.message.content as readonly { type: string }[]
   const indices = state.data.blockIndices
   // An interrupted settlement may drop undispatched Tool calls. Never attach a
