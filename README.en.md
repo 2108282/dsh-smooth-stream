@@ -2,7 +2,7 @@
 
 Session-scoped progressive playback and optional smooth scrolling for DeepSeek Harness. The plugin reuses official chat renderers and controls presentation timing without changing backend tool execution.
 
-Current source version: **0.12.5**. Supports DSH 0.4.0-alpha.2 steering and empty-row markers, retains legacy bubble detection and reduces per-row observation. See the [release notes](docs/changes-0.12.5.md).
+Current source version: **0.12.5-test** (test branch). Supports DSH 0.4.0-alpha.2 steering and empty-row markers, retains legacy bubble detection and reduces per-row observation. See the [release notes](docs/changes-0.12.5.md).
 
 [中文](README.md) · [Documentation index](docs/README.md) · [Source tree and architecture, Chinese](docs/architecture.md) · [Development and maintenance, Chinese](docs/maintenance.md) · [MIT license](LICENSE)
 

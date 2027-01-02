@@ -2,7 +2,7 @@
 
 为 DeepSeek Harness 提供会话级逐字播放和可选的平滑滚动跟随。插件复用官方聊天组件，控制内容何时显示，不替换工具执行逻辑。
 
-当前源码版本：**0.12.5**。兼容 DSH 0.4.0-alpha.2 的追加消息与原生空行标记，保留旧版气泡识别，减少逐行监听。详见 [本版变更](docs/changes-0.12.5.md)。
+当前源码版本：**0.12.5-test**（test 分支）。兼容 DSH 0.4.0-alpha.2 的追加消息与原生空行标记，保留旧版气泡识别，减少逐行监听。详见 [本版变更](docs/changes-0.12.5.md)。
 
 [English](README.en.md) · [文档索引](docs/README.md) · [文件树与架构](docs/architecture.md) · [开发与维护](docs/maintenance.md) · [MIT 许可证](LICENSE)
 
